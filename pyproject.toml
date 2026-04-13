@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tep"
+version = "0.1.0"
+description = "TUI email client with dialog-based interface"
+requires-python = ">=3.10"
+dependencies = [
+    "html2text>=2024.2.26",
+]
+
+[project.scripts]
+tep = "tep.__main__:main"
+
+[tool.setuptools.package-dir]
+"" = "src"

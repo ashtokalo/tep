@@ -1,0 +1,203 @@
+"""Display helpers: list rendering, pagination, breadcrumb.
+
+All rendering goes through a screen buffer. Call screen_begin() to start
+collecting output, then screen_flush() to write it all at once with
+cursor-home + erase-tail — no flicker.
+"""
+
+import math
+import sys
+
+from tep.utils import (
+    bold,
+    cyan,
+    dim,
+    format_date,
+    format_date_list,
+    get_terminal_width,
+    green,
+    red,
+    truncate,
+    yellow,
+)
+
+# Screen buffer: when active, write/writeln append here instead of stdout
+_screen_buf: list[str] | None = None
+
+
+def screen_begin():
+    """Start buffering screen output."""
+    global _screen_buf
+    _screen_buf = []
+
+
+def screen_flush():
+    """Flush buffer to terminal: cursor home, content, erase remainder."""
+    global _screen_buf
+    if _screen_buf is None:
+        return
+    content = "".join(_screen_buf)
+    _screen_buf = None
+    # \033[H = cursor to (1,1), \033[J = erase from cursor to end of screen
+    sys.stdout.write(f"\033[H{content}\033[J")
+    sys.stdout.flush()
+
+
+def screen_active() -> bool:
+    return _screen_buf is not None
+
+PAGE_SIZE = 10  # items 0-9
+
+
+def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0):
+    """Print the breadcrumb prompt line. Always direct to stdout (interactive)."""
+    path = "/".join(parts) if parts else "tep"
+    if total_pages > 1:
+        path += f"/стр. {page + 1} из {total_pages}"
+    prompt = f"{bold(path)} {bold(cyan('?'))} "
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+
+
+def render_command_prompt(parts: list[str]):
+    """Print the command mode prompt. Always direct to stdout."""
+    path = "/".join(parts) if parts else "tep"
+    prompt = f"{bold(path)} {bold(cyan(':'))} "
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+
+
+def paginate(items: list, page: int) -> tuple[list, int]:
+    """Return (page_items, total_pages) for given page number."""
+    if not items:
+        return [], 0
+    total_pages = math.ceil(len(items) / PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    start = page * PAGE_SIZE
+    return items[start : start + PAGE_SIZE], total_pages
+
+
+def render_list_items(items: list[str], start_index: int = 0):
+    """Render numbered list items [0] .. [9]."""
+    for i, item in enumerate(items):
+        idx = (start_index + i) % 10
+        _out(f"[{idx}] {item}\033[K\r\n")
+
+
+def render_message_list(items: list[tuple[str, str]], start_index: int = 0):
+    """Render numbered two-line message items [0] .. [9]."""
+    for i, (line1, line2) in enumerate(items):
+        idx = (start_index + i) % 10
+        _out(f"[{idx}] {line1}\033[K\r\n")
+        _out(f"     {line2}\033[K\r\n")
+
+
+def render_status(text: str):
+    """Show a transient status message. Works both inside and outside screen buffer."""
+    global _screen_buf
+    was_buffering = _screen_buf is not None
+    if was_buffering:
+        _screen_buf = None  # pause buffering
+    sys.stdout.write(f"\033[H{dim(text)}\033[K\r\n\033[J")
+    sys.stdout.flush()
+    if was_buffering:
+        _screen_buf = []  # restart fresh buffer for actual content
+
+
+def render_hint(text: str):
+    """Render hint line left-aligned in dim, with a blank line above."""
+    _out("\033[K\r\n")  # blank line separator
+    _out(dim(text) + "\033[K\r\n")
+
+
+def format_message_row(
+    sender: str,
+    subject: str,
+    date_str: str,
+    unread: bool = False,
+    flagged: bool = False,
+    account_name: str = "",
+    error: bool = False,
+) -> tuple[str, str]:
+    """Format a message as two lines: (line1, line2).
+
+    Line 1: [N]*!subject
+    Line 2:      YYYY-MM-DD HH:MM  Name <email>  (account)
+    """
+    width = get_terminal_width()
+    mark = "*" if unread else " "
+    flag = "!" if flagged else ""
+
+    subject_s = truncate(subject or "(без темы)", width - 5 - len(flag))
+
+    if error:
+        line1 = f"{mark}{bold(red(subject_s))}"
+    elif flagged and unread:
+        line1 = f"{mark}{yellow('!')}{bold(cyan(subject_s))}"
+    elif flagged:
+        line1 = f"{mark}{yellow('!')}{bold(subject_s)}"
+    elif unread:
+        line1 = f"{mark}{bold(cyan(subject_s))}"
+    else:
+        line1 = f"{mark}{bold(subject_s)}"
+
+    # Line 2: date + sender with email dimmed + account
+    date_s = format_date_list(date_str)
+    sender_display = _format_sender_with_email(sender, red if error else dim)
+
+    if account_name:
+        acc_s = f"  {dim(truncate(account_name, 10))}"
+    else:
+        acc_s = ""
+
+    line2 = f"{date_s}  {sender_display}{acc_s}"
+
+    return line1, line2
+
+
+def _format_sender_with_email(sender: str, dim_fn) -> str:
+    """Format sender: keep name normal, make <email> dim."""
+    if "<" in sender and ">" in sender:
+        name_part = sender.split("<")[0].strip().strip('"')
+        email_part = "<" + sender.split("<")[1]
+        if name_part:
+            return f"{name_part} {dim_fn(email_part)}"
+        return sender
+    # Bare email or just a name
+    if "@" in sender:
+        return dim_fn(sender)
+    return sender
+
+
+def format_folder_row(name: str, unseen: int = 0) -> str:
+    """Format a folder row."""
+    if unseen > 0:
+        return f"{name} - {green(str(unseen) + ' новых')}"
+    return name
+
+
+def format_account_row(name: str, unseen: int = 0) -> str:
+    """Format an account row."""
+    if unseen > 0:
+        return f"{name} - {yellow(str(unseen) + ' новых')}"
+    return name
+
+
+def _out(text: str):
+    """Write to screen buffer or directly to stdout."""
+    if _screen_buf is not None:
+        _screen_buf.append(text)
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
+def write(text: str):
+    _out(text)
+
+
+def writeln(text: str = ""):
+    # In raw terminal mode, bare \n doesn't return carriage — need \r\n
+    # \033[K clears rest of line (prevents old content showing through)
+    text = text.replace("\r\n", "\n").replace("\n", "\033[K\r\n")
+    _out(text + "\033[K\r\n")

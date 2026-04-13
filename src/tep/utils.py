@@ -1,0 +1,127 @@
+"""Utility functions: string truncation, date formatting, terminal size."""
+
+import os
+import shutil
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+
+
+def get_terminal_width() -> int:
+    return shutil.get_terminal_size((80, 24)).columns
+
+
+def get_terminal_height() -> int:
+    return shutil.get_terminal_size((80, 24)).lines
+
+
+def clear_screen():
+    os.system("clear" if os.name == "posix" else "cls")
+
+
+def truncate(text: str, width: int) -> str:
+    if len(text) <= width:
+        return text
+    if width <= 1:
+        return text[:width]
+    return text[: width - 1] + "…"
+
+
+def format_size(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.0f} Kb"
+    return f"{size_bytes / (1024 * 1024):.1f} Mb"
+
+
+def format_date(date_value) -> str:
+    """Format date for message list display. Accepts datetime, string, or None."""
+    months_ru = [
+        "янв", "фев", "мар", "апр", "май", "июн",
+        "июл", "авг", "сен", "окт", "ноя", "дек",
+    ]
+    if date_value is None:
+        return ""
+    if isinstance(date_value, str):
+        try:
+            date_value = parsedate_to_datetime(date_value)
+        except Exception:
+            return date_value[:10]
+    if isinstance(date_value, datetime):
+        now = datetime.now(date_value.tzinfo)
+        if date_value.date() == now.date():
+            return date_value.strftime("%H:%M")
+        if date_value.year == now.year:
+            return f"{date_value.day:02d} {months_ru[date_value.month - 1]}"
+        return f"{date_value.day:02d} {months_ru[date_value.month - 1]} {date_value.year}"
+    return str(date_value)
+
+
+def format_date_list(date_value) -> str:
+    """Format date as YYYY-MM-DD HH:MM for message list."""
+    if date_value is None:
+        return ""
+    if isinstance(date_value, str):
+        try:
+            date_value = parsedate_to_datetime(date_value)
+        except Exception:
+            return date_value[:16]
+    if isinstance(date_value, datetime):
+        return date_value.strftime("%Y-%m-%d %H:%M")
+    return str(date_value)
+
+
+def format_date_full(date_value) -> str:
+    """Format date for message reader header."""
+    months_ru = [
+        "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+    ]
+    if date_value is None:
+        return ""
+    if isinstance(date_value, str):
+        try:
+            date_value = parsedate_to_datetime(date_value)
+        except Exception:
+            return date_value
+    if isinstance(date_value, datetime):
+        return (
+            f"{date_value.day} {months_ru[date_value.month - 1]} "
+            f"{date_value.year}, {date_value.strftime('%H:%M')}"
+        )
+    return str(date_value)
+
+
+# ANSI color helpers
+
+_no_color = os.environ.get("NO_COLOR") is not None
+
+
+def _wrap(code: str, text: str) -> str:
+    if _no_color:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def bold(text: str) -> str:
+    return _wrap("1", text)
+
+
+def dim(text: str) -> str:
+    return _wrap("2", text)
+
+
+def green(text: str) -> str:
+    return _wrap("32", text)
+
+
+def yellow(text: str) -> str:
+    return _wrap("33", text)
+
+
+def red(text: str) -> str:
+    return _wrap("31", text)
+
+
+def cyan(text: str) -> str:
+    return _wrap("36", text)

@@ -1,0 +1,73 @@
+"""Base screen class and common types."""
+
+from enum import Enum, auto
+
+
+class Action(Enum):
+    """Screen action results."""
+    NONE = auto()         # No action, stay on current screen
+    QUIT = auto()         # Go up one level
+    MENU = auto()         # Go to main menu
+    PUSH = auto()         # Push a new screen
+    REPLACE = auto()      # Replace current screen
+    EXIT = auto()         # Exit the application
+
+
+class ScreenResult:
+    """Result from screen handle_key or run."""
+    __slots__ = ("action", "screen", "data")
+
+    def __init__(self, action: Action = Action.NONE, screen=None, data=None):
+        self.action = action
+        self.screen = screen
+        self.data = data
+
+    @staticmethod
+    def none():
+        return ScreenResult(Action.NONE)
+
+    @staticmethod
+    def quit():
+        return ScreenResult(Action.QUIT)
+
+    @staticmethod
+    def menu():
+        return ScreenResult(Action.MENU)
+
+    @staticmethod
+    def push(screen):
+        return ScreenResult(Action.PUSH, screen=screen)
+
+    @staticmethod
+    def replace(screen):
+        return ScreenResult(Action.REPLACE, screen=screen)
+
+    @staticmethod
+    def exit_app():
+        return ScreenResult(Action.EXIT)
+
+
+class Screen:
+    """Base class for all screens."""
+
+    modified = False  # Set to True when screen made changes (delete/move)
+
+    def get_breadcrumb(self) -> list[str]:
+        """Return breadcrumb path parts."""
+        return ["tep"]
+
+    def render(self):
+        """Render the screen content (without prompt)."""
+        pass
+
+    def handle_key(self, key: str) -> ScreenResult:
+        """Handle a keypress. Returns a ScreenResult."""
+        return ScreenResult.none()
+
+    def handle_command(self, command: str) -> ScreenResult:
+        """Handle a text command from : mode. Returns a ScreenResult."""
+        return ScreenResult.none()
+
+    def get_hint(self) -> str:
+        """Return hint text for the bottom line."""
+        return "q-назад  j/k-листать  h-помощь"
