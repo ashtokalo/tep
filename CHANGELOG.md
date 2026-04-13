@@ -1,0 +1,128 @@
+# Changelog
+
+All notable changes to tep are documented in this file.
+
+## [0.1.0] - 2026-04-12
+
+### Core
+- Initial implementation of dialog-based TUI email client
+- IMAP/SMTP support via Python standard library (imaplib, smtplib)
+- Screen stack architecture: accounts, folders, messages, reader, attachment, settings
+- Raw terminal input via `os.read()` on stdin fd (not curses, not sys.stdin)
+- Escape sequence handling with 50ms timeout to distinguish Esc from arrow keys
+
+### Navigation
+- Instant single-key navigation: digits 0-9 select items, j/k page, q/Esc back
+- Page jumping: PgDn/PgUp skip 10 pages, b/e go to first/last page
+- Arrow keys: right/left navigate between messages in reader
+- Command mode via Enter: `:` prompt for full-text commands with aliases
+
+### Command prefill system
+- Action keys (d/a/f/s/c/v/) pre-fill the command line instead of executing instantly
+- Delete from list: `d` -> `:delete 1,3,5` -> Enter -> confirmation
+- Quick reply from list: `a` -> `:answer 3 Thanks!` -> sends without editor
+- Move from reader: `v` -> immediate folder picker
+- Search: `/` -> `:find query` with regex support
+
+### Message list
+- Two-line format: subject (bold, cyan if unread) + date/sender
+- Markers: `*` unread, `!` flagged (yellow), `@` has attachments (dim, on line 2)
+- Extended preview mode (3 lines): configurable body text preview
+- Lazy loading: UIDs fetched once, headers per-page with SQLite cache
+- IMAP SORT by reverse date (with fallback to UID order)
+- Bulk delete: `delete 1,3,5` or `delete 1 2 3`
+- Bulk move: `move 1,3` then pick target folder
+
+### Message preview (extended mode)
+- BODYSTRUCTURE parsing to find text/plain part number
+- Proper Content-Transfer-Encoding decoding (base64, quoted-printable)
+- Charset handling: UTF-8 first (with errors=replace for corrupted bytes), then declared charset, then fallbacks
+- HTML-to-text conversion via system tools (lynx/w3m) for HTML-only messages
+- Preview cleanup: strips quotes, citation lines, HTML tags, markdown artifacts, image references, URLs, bracket/brace constructs, zero-width chars
+
+### Message reader
+- Scrollable view with screen-aware line counting (wrapping accounted for)
+- Reply, reply-all, forward via $EDITOR with pre-filled headers
+- Delete with confirmation, auto-advance to next message
+- Move to folder with paginated folder picker
+- Save as .eml with pre-filled path
+- Attachment list with digit selection
+
+### Attachments
+- View HTML (lynx > w3m > links > elinks > html2text > regex fallback)
+- View PDF (pdftotext > mutool)
+- View JSON (pretty-printed with indent=2)
+- View XML (formatted via minidom)
+- View CSV, TXT, Markdown as-is
+- View images as ASCII art (chafa > jp2a > Pillow grayscale)
+- Content type detection by extension for application/octet-stream
+- Case-insensitive extension matching
+- Scrollable text viewer for converted content
+
+### Search
+- `/` key or `:find` command with regex support
+- Search in current folder or across all folders (from account level)
+- IMAP SEARCH TEXT for ASCII queries, client-side regex for non-ASCII
+- Interruptible with Esc/q/Ctrl+C between batches
+- Results screen with standard navigation, delete support
+
+### IMAP features
+- Auto-reconnect: NOOP check before operations, transparent reconnect with stored credentials
+- IMAP IDLE: background thread per account, listens for EXISTS/RECENT/EXPUNGE/FETCH
+- Dual invalidation: `invalidate()` for flag changes, `invalidate_full()` for structural changes
+- Real-time updates: screen refreshes within 2 seconds of IDLE notification
+- Main loop uses `select()` with 2s timeout for responsive IDLE handling
+
+### Caching
+- SQLite cache (~/.cache/tep/cache.db) with WAL journal mode
+- Cached: folders (with sort order), message headers (with flags, preview, attachment marker)
+- Instant startup from cache, IMAP only if cache empty
+- TTL-based page refresh (60 seconds) as safety net
+- Automatic cache corruption recovery (delete + recreate)
+- Schema migrations via ALTER TABLE for new columns
+
+### Accounts & settings
+- Multi-account support with per-account IMAP/SMTP settings
+- Aggregated "New messages" pseudo-account across all inboxes
+- Server auto-detection for Gmail, Yandex, Mail.ru, Outlook
+- Step-by-step account creation wizard with connection test
+- Settings: downloads dir, external editor, preview mode toggle
+- Config stored in ~/.config/tep/settings.json with chmod 600
+
+### Keyboard layout support
+- Russian (ЙЦУКЕН) and Ukrainian layout translation
+- Non-ASCII chars (ord > 127) mapped to QWERTY equivalents via str.maketrans
+- Confirmation prompts (y/n) respect layouts
+- AZERTY/QWERTZ excluded to avoid ASCII key conflicts
+
+### Send & save
+- SMTP send via STARTTLS (port 587) or SSL (port 465)
+- Automatic IMAP APPEND to Sent folder after successful send
+- Date and Message-ID headers added to outgoing messages
+
+### Display
+- Buffered screen rendering (screen_begin/screen_flush) — no flicker
+- Cursor home + content + erase tail instead of clear screen
+- Per-line erase-to-EOL (\033[K) prevents old content showing through
+- ANSI colors with NO_COLOR environment variable support
+- Loading status messages during IMAP operations
+- Breadcrumb prompt showing current location
+
+### Security
+- Input sanitization: control chars, ANSI escape injection, bidi overrides, zero-width chars replaced with spaces in email headers and preview
+- Passwords stored in plain text (chmod 600 protection)
+
+### Error handling
+- Per-message error handling: broken headers shown in red, don't crash the page
+- Charset fallback chain with UTF-8 priority (errors=replace for declared UTF-8)
+- Corrupted SQLite cache auto-recovery
+- IMAP errors logged to ~/.cache/tep/error.log, user sees friendly messages
+- IDLE thread socket force-close on exit (prevents hanging)
+
+### Known limitations
+- Compose: plain text only, no attachment support for outgoing messages
+- Flat folder list (IMAP hierarchy delimiter not parsed)
+- IDLE watches INBOX only (other folders rely on TTL refresh)
+- No OAuth2 (app passwords required for Gmail)
+- Passwords not encrypted in config
+- Screen flicker on help screen (uses traditional clear)

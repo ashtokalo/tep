@@ -471,11 +471,8 @@ class App:
         if confirm("Отправить? (y/n)"):
             from tep.smtp_client import SmtpClient
             smtp = SmtpClient()
-            err = smtp.connect_and_send(
-                acc["smtp_server"], int(acc.get("smtp_port", 587)),
-                acc["login"], acc["password"],
-                acc["login"], to_addrs, cc_addrs, subject, body_part,
-            )
+            imap = self.connections.get(account_id)
+            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subject, body_part)
             if err:
                 writeln(red(err))
             else:

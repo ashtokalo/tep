@@ -1,0 +1,3 @@
+#!/bin/sh
+set -e
+# Nothing to do for now — config is per-user in ~/.config/tep/

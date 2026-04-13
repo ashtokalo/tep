@@ -57,19 +57,23 @@ def _parse_folder_name(line: bytes) -> str | None:
 
 class MessageInfo:
     """Lightweight message header info for list display."""
-    __slots__ = ("uid", "sender", "subject", "date", "unread", "flagged", "size", "error")
+    __slots__ = ("uid", "sender", "subject", "date", "unread", "flagged",
+                 "has_attachments", "size", "error", "preview")
 
     def __init__(self, uid: str, sender: str, subject: str, date: str,
                  unread: bool = False, flagged: bool = False,
-                 size: int = 0, error: bool = False):
+                 has_attachments: bool = False,
+                 size: int = 0, error: bool = False, preview: str = ""):
         self.uid = uid
         self.sender = sender
         self.subject = subject
         self.date = date
         self.unread = unread
         self.flagged = flagged
+        self.has_attachments = has_attachments
         self.size = size
         self.error = error
+        self.preview = preview
 
 
 class FolderInfo:
@@ -81,6 +85,170 @@ class FolderInfo:
         self.raw_name = raw_name
         self.unseen = unseen
         self.total = total
+
+
+def _clean_preview(text: str) -> str:
+    """Remove visual noise from preview text: quotes, images, links, markdown."""
+    lines = text.splitlines()
+    clean_lines = []
+    skip_mode = False
+
+    for line in lines:
+        stripped = line.strip()
+        # Quoted line ("> text" or ">> text")
+        if stripped.startswith(">"):
+            skip_mode = True
+            continue
+        # Quote attribution line: "15.10.2022 19:01, Name пишет:" or similar
+        # Detected by: contains digits + ends with ":" and precedes quotes
+        if skip_mode and not stripped:
+            continue  # blank line after/between quotes
+        if not skip_mode and re.match(r'.*\d.*:$', stripped):
+            # Peek: this might be a quote attribution — skip it
+            skip_mode = True
+            continue
+        # Non-quoted line — keep it
+        skip_mode = False
+        if stripped:
+            clean_lines.append(stripped)
+
+    text = " ".join(clean_lines)
+
+    # Strip HTML tags
+    text = re.sub(r'<[^>]+>', ' ', text)
+    # Decode HTML entities
+    from html import unescape
+    text = unescape(text)
+    # Remove anything in square/curly brackets (and preceding ! for images)
+    text = re.sub(r'!\[[^\]]*\]', '', text)
+    text = re.sub(r'\[[^\]]*\]', '', text)
+    text = re.sub(r'\{[^}]*\}', '', text)
+    # Remove markdown link tails: ](url) and bare URLs
+    text = re.sub(r'\]\([^)]*\)', '', text)
+    text = re.sub(r'\([^)]*https?://[^)]*\)', '', text)
+    text = re.sub(r'https?://\S+', '', text)
+    # Remove zero-width spaces and other invisible chars
+    text = re.sub(r'[\u200b\u200c\u200d\u2060\ufeff]', '', text)
+    # Remove repeated punctuation/decorators
+    text = re.sub(r'[_*~]{2,}', '', text)
+    text = re.sub(r'-{3,}', '', text)
+    text = re.sub(r'={3,}', '', text)
+    return text
+
+
+def _has_attachments(bodystructure: str) -> bool:
+    """Check if BODYSTRUCTURE indicates attachments (non-inline, non-text parts)."""
+    bs = bodystructure.upper()
+    # Attachment indicators: "ATTACHMENT" disposition or non-text types in multipart
+    if '"ATTACHMENT"' in bs:
+        return True
+    # Check for APPLICATION, IMAGE, AUDIO, VIDEO parts (not inline text/html)
+    for part_type in ('"APPLICATION"', '"IMAGE"', '"AUDIO"', '"VIDEO"'):
+        if part_type in bs:
+            return True
+    return False
+
+
+def _find_text_part(bodystructure: str) -> tuple[str, str, str, str]:
+    """Parse BODYSTRUCTURE response to find the text/plain (or text/html) part.
+    Returns (part_number, charset, transfer_encoding, content_type).
+    Returns ("", "", "", "") if not found.
+
+    BODYSTRUCTURE examples:
+      Single:    ("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT" 1234 56)
+      Multi:     (("TEXT" "PLAIN" ...) ("TEXT" "HTML" ...) "ALTERNATIVE")
+      Nested:    ((("TEXT" "PLAIN" ...) ("TEXT" "HTML" ...) "ALTERNATIVE") ("APPLICATION" ...) "MIXED")
+    """
+    bs = bodystructure.upper()
+
+    # Extract the BODYSTRUCTURE value after the keyword
+    idx = bs.find("BODYSTRUCTURE")
+    if idx < 0:
+        return ("", "", "", "")
+    bs = bodystructure[idx + 13:].strip()
+
+    # Simple heuristic: find "TEXT" "PLAIN" or "TEXT" "HTML" and count nesting
+    # to determine part number
+    parts = _parse_bs_parts(bs)
+    if not parts:
+        return ("", "", "", "")
+
+    # Prefer text/plain over text/html
+    for part_num, ct, charset, enc in parts:
+        if ct == "text/plain":
+            return (part_num, charset, enc, ct)
+    for part_num, ct, charset, enc in parts:
+        if ct == "text/html":
+            return (part_num, charset, enc, ct)
+    return ("", "", "", "")
+
+
+def _parse_bs_parts(bs: str) -> list[tuple[str, str, str, str]]:
+    """Extract text parts from BODYSTRUCTURE string.
+    Returns list of (part_number, content_type, charset, transfer_encoding)."""
+    results = []
+    # Find all occurrences of "TEXT" "PLAIN" or "TEXT" "HTML" with their attributes
+    # Pattern: "TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT"
+    pattern = re.compile(
+        r'"TEXT"\s+"(PLAIN|HTML)"\s+'
+        r'\(([^)]*)\)\s+'  # params (CHARSET etc)
+        r'[^"]*?"([^"]*)"',  # ... transfer encoding
+        re.IGNORECASE | re.DOTALL
+    )
+
+    for m in pattern.finditer(bs):
+        subtype = m.group(1).lower()
+        params = m.group(2)
+        transfer_enc = m.group(3).lower()
+
+        charset = "utf-8"
+        cm = re.search(r'"CHARSET"\s+"([^"]+)"', params, re.IGNORECASE)
+        if cm:
+            charset = cm.group(1).lower()
+
+        content_type = f"text/{subtype}"
+
+        # Determine part number by counting the nesting
+        pos = m.start()
+        part_num = _calc_part_number(bs, pos)
+
+        results.append((part_num, content_type, charset, transfer_enc))
+
+    return results
+
+
+def _calc_part_number(bs: str, pos: int) -> str:
+    """Calculate IMAP part number for a text part at given position in BODYSTRUCTURE.
+
+    IMAP part numbering: the outermost multipart is not numbered.
+    Its children are 1, 2, 3... If child 1 is also multipart,
+    its children are 1.1, 1.2... etc.
+    """
+    depth = 0
+    counters = [0]
+
+    for i in range(pos):
+        ch = bs[i]
+        if ch == '(':
+            depth += 1
+            if depth >= len(counters):
+                counters.append(0)
+            counters[depth] += 1
+        elif ch == ')':
+            # Reset deeper counters when leaving a level
+            for d in range(depth + 1, len(counters)):
+                counters[d] = 0
+            if depth > 0:
+                depth -= 1
+
+    # Skip depth 1 (outermost BODYSTRUCTURE wrapper)
+    # Part numbers start from depth 2
+    parts = []
+    for d in range(2, len(counters)):
+        if counters[d] > 0:
+            parts.append(str(counters[d]))
+
+    return ".".join(parts) if parts else "1"
 
 
 class ImapClient:
@@ -257,16 +425,15 @@ class ImapClient:
         return self.get_message_uids(folder_name)
 
     def fetch_headers(self, folder_name: str, uids: list[bytes]) -> list[MessageInfo]:
-        """Fetch message headers for given UIDs. Preserves UID order."""
+        """Fetch message headers for given UIDs. Preserves UID order.
+        If with_preview=True, also fetches first 256 bytes of body text."""
         if not uids:
             return []
         self.select_folder(folder_name)
         try:
             uid_str = b",".join(uids)
-            status, data = self._conn.uid(
-                "fetch", uid_str,
-                "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)"
-            )
+            fetch_parts = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)"
+            status, data = self._conn.uid("fetch", uid_str, fetch_parts)
             if status != "OK" or not data:
                 return []
 
@@ -321,6 +488,102 @@ class ImapClient:
         except Exception as e:
             logger.error("Failed to get messages: %s", e)
             return []
+
+    def fetch_extra_info(self, folder_name: str, uids: list[bytes],
+                         with_preview: bool = False) -> dict[str, dict]:
+        """Fetch extra info for UIDs. Returns {uid: {"preview": str, "has_attachments": bool}}.
+        Uses BODYSTRUCTURE; if with_preview, also fetches text body."""
+        if not uids:
+            return {}
+        self.select_folder(folder_name)
+        result = {}
+        for uid in uids:
+            uid_str = uid.decode() if isinstance(uid, bytes) else uid
+            info = {"preview": "", "has_attachments": False}
+            try:
+                # Always fetch BODYSTRUCTURE
+                status, data = self._conn.uid("fetch", uid, "(BODYSTRUCTURE)")
+                if status == "OK" and data:
+                    bs_raw = ""
+                    for item in data:
+                        if isinstance(item, tuple):
+                            bs_raw = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
+                        elif isinstance(item, bytes):
+                            bs_raw += item.decode("utf-8", errors="replace")
+
+                    info["has_attachments"] = _has_attachments(bs_raw)
+
+                    if with_preview:
+                        part_num, charset, transfer_enc, content_type = _find_text_part(bs_raw)
+                        if part_num:
+                            preview = self._fetch_part_preview(uid, part_num, charset, transfer_enc, content_type)
+                            if preview:
+                                info["preview"] = preview
+            except Exception as e:
+                logger.debug("Extra info failed for uid %s: %s", uid, e)
+            result[uid_str] = info
+        return result
+
+    def _fetch_part_preview(self, uid: bytes, part_num: str,
+                            charset: str, transfer_enc: str,
+                            content_type: str) -> str:
+        """Fetch and decode a specific MIME part for preview."""
+        import base64
+        import quopri
+
+        status, data = self._conn.uid(
+            "fetch", uid, f"(BODY.PEEK[{part_num}])"
+        )
+        if status != "OK" or not data:
+            return ""
+
+        raw_body = b""
+        for item in data:
+            if isinstance(item, tuple) and len(item) == 2:
+                raw_body = item[1] if isinstance(item[1], bytes) else b""
+                break
+
+        if not raw_body:
+            return ""
+
+        # Step 3: decode transfer encoding
+        try:
+            if transfer_enc == "base64":
+                raw_body = base64.b64decode(raw_body, validate=False)
+            elif transfer_enc == "quoted-printable":
+                raw_body = quopri.decodestring(raw_body)
+        except Exception:
+            pass
+
+        # Step 4: decode charset
+        charset_lower = charset.lower().replace("-", "").replace("_", "")
+        text = ""
+        if charset_lower in ("utf8",):
+            # Trust declared UTF-8 — use replace for occasional corrupted bytes
+            text = raw_body.decode("utf-8", errors="replace")
+        else:
+            # Non-UTF-8: try declared, then UTF-8 strict, then fallbacks
+            for enc in (charset, "utf-8"):
+                try:
+                    text = raw_body.decode(enc)
+                    break
+                except (UnicodeDecodeError, LookupError):
+                    continue
+            if not text:
+                text = raw_body.decode("utf-8", errors="replace")
+
+        if not text:
+            return ""
+
+        # Convert HTML to text using the same converter as full message view
+        if content_type == "text/html":
+            from tep.mime_handler import convert_html_to_text
+            text = convert_html_to_text(text)
+
+        # Clean up markdown/text artifacts from html2text conversion
+        text = _clean_preview(text)
+
+        return " ".join(text.split())[:200]
 
     def get_message_count(self, folder_name: str) -> int:
         """Get total message count in folder without selecting."""
@@ -418,6 +681,38 @@ class ImapClient:
         except Exception as e:
             logger.error("Failed to move message %s: %s", uid, e)
             return f"Ошибка перемещения: {e}"
+
+    def append_to_sent(self, message_bytes: bytes) -> str | None:
+        """Save sent message to Sent folder via IMAP APPEND. Returns error or None."""
+        self._check_connection()
+        if not self._conn:
+            return "Нет соединения"
+        try:
+            # Find Sent folder
+            sent_names = ["Sent", "INBOX.Sent", "[Gmail]/Sent Mail",
+                          "Sent Items", "Sent Messages",
+                          "Отправленные", "[Gmail]/Отправленные"]
+            sent_folder = None
+            folders = self.get_folders()
+            for f in folders:
+                if f.raw_name in sent_names or f.name.lower() in (
+                    "отправленные", "sent", "sent items", "sent messages",
+                ):
+                    sent_folder = f.raw_name
+                    break
+
+            if not sent_folder:
+                return "Папка Отправленные не найдена"
+
+            import time as _time
+            quoted = f'"{sent_folder}"' if " " in sent_folder else sent_folder
+            self._conn.append(quoted, "\\Seen",
+                            imaplib.Time2Internaldate(_time.time()),
+                            message_bytes)
+            return None
+        except Exception as e:
+            logger.error("Failed to append to sent: %s", e)
+            return f"Ошибка сохранения в Отправленные: {e}"
 
 
 # Folder name translation

@@ -92,13 +92,14 @@ class ReaderScreen(Screen):
             self._lines = ["(не удалось загрузить письмо)"]
             return
 
+        from tep.utils import sanitize
         lines = []
-        lines.append(f"{bold('От:')} {p.from_addr}")
-        lines.append(f"{bold('Кому:')} {p.to_addr}")
+        lines.append(f"{bold('От:')} {sanitize(p.from_addr)}")
+        lines.append(f"{bold('Кому:')} {sanitize(p.to_addr)}")
         if p.cc_addr:
-            lines.append(f"{bold('Копия:')} {p.cc_addr}")
+            lines.append(f"{bold('Копия:')} {sanitize(p.cc_addr)}")
         lines.append(f"{bold('Дата:')} {format_date_full(p.date)}")
-        lines.append(f"{bold('Тема:')} {p.subject}")
+        lines.append(f"{bold('Тема:')} {sanitize(p.subject)}")
         lines.append("")
 
         # Body
@@ -391,17 +392,14 @@ class ReaderScreen(Screen):
         if confirm("Отправить? (y/n)"):
             from tep.smtp_client import SmtpClient
             smtp = SmtpClient()
-            err = smtp.connect_and_send(
-                acc["smtp_server"], int(acc.get("smtp_port", 587)),
-                acc["login"], acc["password"],
-                acc["login"], to_addrs, cc_addrs, subj, body_part,
-            )
+            imap = self.connections.get(self.account_id)
+            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subj, body_part)
             if err:
                 writeln(red(err))
             else:
                 writeln("Отправлено!")
         else:
-            writeln("Отправка отменена. Сохранено в черновиках (если поддерживается).")
+            writeln("Отменено.")
 
         return ScreenResult.none()
 

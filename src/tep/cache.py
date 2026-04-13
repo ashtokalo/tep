@@ -58,7 +58,9 @@ class Cache:
                 date TEXT,
                 unread INTEGER DEFAULT 0,
                 flagged INTEGER DEFAULT 0,
+                has_attachments INTEGER DEFAULT 0,
                 size INTEGER DEFAULT 0,
+                preview TEXT DEFAULT '',
                 PRIMARY KEY (account_id, folder, uid)
             );
         """)
@@ -71,6 +73,14 @@ class Cache:
             self._conn.execute("SELECT flagged FROM messages LIMIT 1")
         except sqlite3.OperationalError:
             self._conn.execute("ALTER TABLE messages ADD COLUMN flagged INTEGER DEFAULT 0")
+        try:
+            self._conn.execute("SELECT preview FROM messages LIMIT 1")
+        except sqlite3.OperationalError:
+            self._conn.execute("ALTER TABLE messages ADD COLUMN preview TEXT DEFAULT ''")
+        try:
+            self._conn.execute("SELECT has_attachments FROM messages LIMIT 1")
+        except sqlite3.OperationalError:
+            self._conn.execute("ALTER TABLE messages ADD COLUMN has_attachments INTEGER DEFAULT 0")
 
     def set_folders(self, account_id: int, folders: list[dict]):
         if not self._conn:
@@ -105,10 +115,12 @@ class Cache:
         )
         for m in messages:
             self._conn.execute(
-                "INSERT OR REPLACE INTO messages VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (account_id, folder, m["uid"], m["sender"], m["subject"],
                  m["date"], int(m.get("unread", False)),
-                 int(m.get("flagged", False)), m.get("size", 0)),
+                 int(m.get("flagged", False)),
+                 int(m.get("has_attachments", False)),
+                 m.get("size", 0), m.get("preview", "")),
             )
         self._conn.commit()
 
@@ -116,13 +128,15 @@ class Cache:
         if not self._conn:
             return []
         cur = self._conn.execute(
-            "SELECT uid, sender, subject, date, unread, flagged, size FROM messages "
-            "WHERE account_id=? AND folder=? ORDER BY rowid DESC",
+            "SELECT uid, sender, subject, date, unread, flagged, has_attachments, size, preview "
+            "FROM messages WHERE account_id=? AND folder=? ORDER BY rowid DESC",
             (account_id, folder),
         )
         return [
             {"uid": r[0], "sender": r[1], "subject": r[2], "date": r[3],
-             "unread": bool(r[4]), "flagged": bool(r[5]), "size": r[6]}
+             "unread": bool(r[4]), "flagged": bool(r[5]),
+             "has_attachments": bool(r[6]), "size": r[7],
+             "preview": r[8] or ""}
             for r in cur.fetchall()
         ]
 

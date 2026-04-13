@@ -18,6 +18,28 @@ def clear_screen():
     os.system("clear" if os.name == "posix" else "cls")
 
 
+import re as _re
+
+# All control chars (C0, DEL), ESC sequences, zero-width, bidi overrides
+_UNSAFE_RE = _re.compile(
+    r'\x1b\[[0-9;]*[A-Za-z]'          # CSI sequences: ESC [ params letter
+    r'|\x1b\][^\x07]*\x07'            # OSC sequences: ESC ] ... BEL
+    r'|\x1b\][^\x1b]*\x1b\\'          # OSC sequences: ESC ] ... ESC \
+    r'|\x1b[^\[\]].?'                  # other 2-char ESC sequences
+    r'|\x1b'                           # bare ESC
+    r'|[\x00-\x1f\x7f]'               # all C0 control chars + DEL
+    r'|[\u200b\u200c\u200d\u2060\ufeff]'  # zero-width chars
+    r'|[\u202a-\u202e\u2066-\u2069]'   # bidi overrides
+)
+
+
+def sanitize(text: str) -> str:
+    """Replace control characters, escape sequences, and invisible chars with spaces.
+    Applied to email data (subject, sender) BEFORE our ANSI formatting.
+    Prevents line breaks and terminal escape injection."""
+    return _UNSAFE_RE.sub(' ', text)
+
+
 def truncate(text: str, width: int) -> str:
     if len(text) <= width:
         return text

@@ -17,6 +17,7 @@ from tep.utils import (
     get_terminal_width,
     green,
     red,
+    sanitize,
     truncate,
     yellow,
 )
@@ -84,12 +85,14 @@ def render_list_items(items: list[str], start_index: int = 0):
         _out(f"[{idx}] {item}\033[K\r\n")
 
 
-def render_message_list(items: list[tuple[str, str]], start_index: int = 0):
-    """Render numbered two-line message items [0] .. [9]."""
-    for i, (line1, line2) in enumerate(items):
+def render_message_list(items: list[tuple], start_index: int = 0):
+    """Render numbered message items. Each item is (line1, line2) or (line1, line2, line3)."""
+    for i, item in enumerate(items):
         idx = (start_index + i) % 10
-        _out(f"[{idx}] {line1}\033[K\r\n")
-        _out(f"     {line2}\033[K\r\n")
+        _out(f"[{idx}] {item[0]}\033[K\r\n")
+        _out(f"   {item[1]}\033[K\r\n")  # 3 spaces: @ occupies 2 chars inside line2
+        if len(item) > 2 and item[2]:
+            _out(f"     {dim(item[2])}\033[K\r\n")  # 5 spaces: aligned with date column
 
 
 def render_status(text: str):
@@ -116,19 +119,23 @@ def format_message_row(
     date_str: str,
     unread: bool = False,
     flagged: bool = False,
+    has_attachments: bool = False,
     account_name: str = "",
     error: bool = False,
-) -> tuple[str, str]:
-    """Format a message as two lines: (line1, line2).
+    preview: str = "",
+) -> tuple:
+    """Format a message as two or three lines.
 
     Line 1: [N]*!subject
-    Line 2:      YYYY-MM-DD HH:MM  Name <email>  (account)
+    Line 2:      @ YYYY-MM-DD HH:MM  Name <email>  (account)
+    Line 3:      preview text (if provided)
     """
     width = get_terminal_width()
     mark = "*" if unread else " "
     flag = "!" if flagged else ""
 
-    subject_s = truncate(subject or "(без темы)", width - 5 - len(flag))
+    subject_s = truncate(sanitize(subject) or "(без темы)", width - 5 - len(flag))
+    sender = sanitize(sender)
 
     if error:
         line1 = f"{mark}{bold(red(subject_s))}"
@@ -141,7 +148,7 @@ def format_message_row(
     else:
         line1 = f"{mark}{bold(subject_s)}"
 
-    # Line 2: date + sender with email dimmed + account
+    # Line 2: date sender (account)
     date_s = format_date_list(date_str)
     sender_display = _format_sender_with_email(sender, red if error else dim)
 
@@ -150,8 +157,15 @@ def format_message_row(
     else:
         acc_s = ""
 
-    line2 = f"{date_s}  {sender_display}{acc_s}"
+    # @ prefix: 2 chars before date column, so date aligns with subject
+    if has_attachments:
+        line2 = f"{dim('@')} {date_s}  {sender_display}{acc_s}"
+    else:
+        line2 = f"  {date_s}  {sender_display}{acc_s}"
 
+    if preview:
+        preview_s = truncate(sanitize(preview), width - 5)
+        return line1, line2, preview_s
     return line1, line2
 
 

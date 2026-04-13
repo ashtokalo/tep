@@ -75,12 +75,23 @@ class MessagesScreen(Screen):
         client = self._get_client()
         if client and page_uids:
             self._page_messages = client.fetch_headers(self.folder_raw, page_uids)
+            # Fetch extra info (attachments flag + optional preview)
+            if self._page_messages:
+                extra = client.fetch_extra_info(
+                    self.folder_raw, page_uids,
+                    with_preview=self.config.message_list_preview,
+                )
+                for msg in self._page_messages:
+                    info = extra.get(msg.uid, {})
+                    msg.has_attachments = info.get("has_attachments", False)
+                    msg.preview = info.get("preview", "")
             # Save to SQLite cache
             if self.cache and self._page_messages:
                 self.cache.set_messages(self.account_id, self.folder_raw, [
                     {"uid": m.uid, "sender": m.sender, "subject": m.subject,
                      "date": m.date, "unread": m.unread,
-                     "flagged": m.flagged, "size": m.size}
+                     "flagged": m.flagged, "has_attachments": m.has_attachments,
+                     "size": m.size, "preview": m.preview}
                     for m in self._page_messages
                 ])
         elif self.cache:
@@ -90,7 +101,8 @@ class MessagesScreen(Screen):
             self._page_messages = [
                 MessageInfo(m["uid"], m["sender"], m["subject"],
                             m["date"], m["unread"], m.get("flagged", False),
-                            m["size"])
+                            m.get("has_attachments", False),
+                            m["size"], preview=m.get("preview", ""))
                 for m in cached if m["uid"] in uid_set
             ]
         else:
@@ -121,7 +133,9 @@ class MessagesScreen(Screen):
             rows.append(format_message_row(
                 msg.sender, msg.subject, msg.date, msg.unread,
                 getattr(msg, "flagged", False),
+                has_attachments=getattr(msg, "has_attachments", False),
                 error=msg.error,
+                preview=getattr(msg, "preview", ""),
             ))
 
         if not rows:
@@ -147,6 +161,9 @@ class MessagesScreen(Screen):
             "del": "delete", "удалить": "delete",
             "mv": "move", "переместить": "move",
             "search": "find", "поиск": "find",
+            "r": "answer", "ответить": "answer",
+            "aa": "answer-all", "всем": "answer-all",
+            "переслать": "forward",
         }
         cmd = alias_map.get(cmd, cmd)
 
@@ -156,7 +173,153 @@ class MessagesScreen(Screen):
             return self._handle_bulk_move(args)
         if cmd == "find" and args:
             return self._handle_find(args)
+        if cmd in ("answer", "answer-all", "forward") and args:
+            return self._handle_reply_from_list(cmd, args)
         return ScreenResult.none()
+
+    def _handle_reply_from_list(self, cmd: str, args: str) -> ScreenResult:
+        """Handle answer/forward from message list: 'answer 3 quick text' or 'answer 3'."""
+        # Parse: first token is message number, rest is optional quick reply text
+        tokens = args.split(None, 1)
+        try:
+            idx = int(tokens[0])
+        except (ValueError, IndexError):
+            writeln(red("Укажите номер письма, например: answer 3"))
+            return ScreenResult.none()
+
+        quick_text = tokens[1] if len(tokens) > 1 else ""
+
+        if idx < 0 or idx >= len(self._page_messages):
+            writeln(red("Нет письма с таким номером"))
+            return ScreenResult.none()
+
+        msg_info = self._page_messages[idx]
+
+        # Fetch full message for reply headers
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        from tep.mime_handler import parse_message
+        from tep.utils import format_date_full
+        render_status("Загрузка письма...")
+        msg = client.fetch_message(self.folder_raw, msg_info.uid)
+        if not msg:
+            writeln(red("Не удалось загрузить письмо"))
+            return ScreenResult.none()
+
+        parsed = parse_message(msg)
+
+        # Build reply
+        to = parsed.from_addr
+        cc = ""
+        if cmd == "answer-all" and parsed.cc_addr:
+            cc = parsed.cc_addr
+        if cmd == "forward":
+            to = ""
+
+        subject = parsed.subject
+        if cmd == "forward":
+            if not subject.lower().startswith("fwd:"):
+                subject = f"Fwd: {subject}"
+        else:
+            if not subject.lower().startswith("re:"):
+                subject = f"Re: {subject}"
+
+        if quick_text:
+            # Quick reply — send immediately without editor
+            body = quick_text
+            if cmd != "forward":
+                quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
+                body += f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
+
+            acc = self.config.get_account(self.account_id)
+            if not acc:
+                return ScreenResult.none()
+
+            from tep.input import confirm
+            writeln(f"Кому: {to}")
+            if cc:
+                writeln(f"Копия: {cc}")
+            writeln(f"Тема: {subject}")
+            writeln(f"Текст: {quick_text}")
+            if not confirm("Отправить? (y/n)"):
+                return ScreenResult.none()
+
+            from tep.smtp_client import SmtpClient
+            smtp = SmtpClient()
+            to_addrs = [a.strip() for a in to.split(",") if a.strip()]
+            cc_addrs = [a.strip() for a in cc.split(",") if a.strip()]
+            imap = self._get_client()
+            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subject, body)
+            if err:
+                writeln(red(err))
+            else:
+                writeln("Отправлено!")
+            return ScreenResult.none()
+        else:
+            # Open editor for full reply
+            import os
+            import tempfile
+            acc = self.config.get_account(self.account_id)
+            if not acc:
+                return ScreenResult.none()
+
+            if cmd == "forward":
+                body = (
+                    f"\n\n---------- Пересланное сообщение ----------\n"
+                    f"От: {parsed.from_addr}\nДата: {format_date_full(parsed.date)}\n"
+                    f"Тема: {parsed.subject}\nКому: {parsed.to_addr}\n\n"
+                    f"{parsed.text_body or ''}"
+                )
+            else:
+                quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
+                body = f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
+
+            content = f"To: {to}\nCc: {cc}\nSubject: {subject}\n\n{body}"
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".eml", delete=False,
+                                             encoding="utf-8") as f:
+                f.write(content)
+                tmp = f.name
+
+            editor = self.config.get_editor()
+            os.system(f"{editor} {tmp}")
+
+            try:
+                with open(tmp, "r", encoding="utf-8") as f:
+                    edited = f.read()
+                os.unlink(tmp)
+            except Exception:
+                return ScreenResult.none()
+
+            header_part, _, body_part = edited.partition("\n\n")
+            headers = {}
+            for line in header_part.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip()] = v.strip()
+
+            to_addrs = [a.strip() for a in headers.get("To", "").split(",") if a.strip()]
+            cc_addrs = [a.strip() for a in headers.get("Cc", "").split(",") if a.strip()]
+            subj = headers.get("Subject", subject)
+
+            if not to_addrs:
+                writeln(red("Нет получателя, отправка отменена"))
+                return ScreenResult.none()
+
+            from tep.input import confirm
+            if confirm("Отправить? (y/n)"):
+                from tep.smtp_client import SmtpClient
+                smtp = SmtpClient()
+                imap = self._get_client()
+                err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subj, body_part)
+                if err:
+                    writeln(red(err))
+                else:
+                    writeln("Отправлено!")
+            else:
+                writeln("Отменено.")
+            return ScreenResult.none()
 
     def get_command_prefill(self, cmd: str) -> str:
         if cmd == "move":
@@ -279,7 +442,7 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  b/e-начало/конец  /-поиск  h-помощь"
+        return "q-назад  j/k-листать  b/e-начало/конец  a-ответить  /-поиск  h-помощь"
 
 
 class NewMessagesScreen(Screen):

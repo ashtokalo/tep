@@ -63,6 +63,7 @@ class Config:
         self.path: Path = get_config_dir() / "settings.json"
         self.editor: str | None = None
         self.downloads_dir: str = "~/Downloads"
+        self.message_list_preview: bool = False  # extended mode: show body preview
         self.accounts: list[dict] = []
         self.aliases: dict[str, list[str]] = dict(DEFAULT_ALIASES)
         self._data: dict = {}
@@ -75,6 +76,7 @@ class Config:
             self._data = json.load(f)
         self.editor = self._data.get("editor")
         self.downloads_dir = self._data.get("downloads_dir", "~/Downloads")
+        self.message_list_preview = self._data.get("message_list_preview", False)
         self.accounts = self._data.get("accounts", [])
         stored_aliases = self._data.get("aliases", {})
         self.aliases = dict(DEFAULT_ALIASES)
@@ -87,6 +89,7 @@ class Config:
         self._data = {
             "editor": self.editor,
             "downloads_dir": self.downloads_dir,
+            "message_list_preview": self.message_list_preview,
             "accounts": self.accounts,
             "aliases": self.aliases,
         }

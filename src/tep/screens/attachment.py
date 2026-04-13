@@ -90,15 +90,23 @@ class AttachmentScreen(Screen):
 
     def _build_actions(self):
         self._actions = []
-        if can_view(self.attachment.content_type):
+        if can_view(self.attachment.content_type, self.attachment.filename):
             tool = ""
-            ct = self.attachment.content_type.lower()
-            if ct == "text/html":
-                tool = "html2text"
-            elif ct == "application/pdf":
-                tool = "pdftotext"
-            elif ct == "text/csv":
-                tool = "текст"
+            from tep.mime_handler import _effective_type
+            ct = _effective_type(self.attachment.content_type, self.attachment.filename)
+            tools = {
+                "text/html": "html2text",
+                "application/pdf": "pdftotext",
+                "application/json": "json",
+                "text/xml": "xml",
+                "text/csv": "текст",
+                "text/plain": "текст",
+                "text/markdown": "markdown",
+            }
+            if ct.startswith("image/"):
+                tool = "ascii-art"
+            else:
+                tool = tools.get(ct, "текст")
             self._actions.append((f"Просмотреть ({tool})", "view"))
         self._actions.append(("Сохранить в файл", "save"))
 

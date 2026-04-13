@@ -25,10 +25,12 @@ class SettingsScreen(Screen):
         return ["настройки"]
 
     def render(self):
+        preview_status = green("вкл") if self.config.message_list_preview else "выкл"
         rows = [
             "Управление аккаунтами",
             f"Папка загрузок: {self.config.downloads_dir}",
             f"Внешний редактор: {self.config.get_editor()}",
+            f"Превью писем: {preview_status}",
         ]
         render_list_items(rows)
         render_hint(self.get_hint())
@@ -42,6 +44,8 @@ class SettingsScreen(Screen):
             return self._edit_downloads()
         if key == "2":
             return self._edit_editor()
+        if key == "3":
+            return self._toggle_preview()
         return ScreenResult.none()
 
     def _edit_downloads(self) -> ScreenResult:
@@ -58,6 +62,13 @@ class SettingsScreen(Screen):
             self.config.editor = editor
             self.config.save()
             writeln("Сохранено.")
+        return ScreenResult.none()
+
+    def _toggle_preview(self) -> ScreenResult:
+        self.config.message_list_preview = not self.config.message_list_preview
+        self.config.save()
+        status = "включено" if self.config.message_list_preview else "выключено"
+        writeln(f"Превью писем: {status}")
         return ScreenResult.none()
 
     def get_hint(self):

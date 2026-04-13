@@ -38,14 +38,38 @@ def _decode_payload(part: Message) -> str:
     """Decode a message part payload to string."""
     payload = part.get_payload(decode=True)
     if payload is None:
-        return ""
+        # get_payload(decode=True) can return None for some encodings
+        # Fall back to raw payload
+        payload = part.get_payload()
+        if isinstance(payload, str):
+            return payload
+        if isinstance(payload, bytes):
+            pass  # continue to decode below
+        else:
+            return ""
     charset = part.get_content_charset() or "utf-8"
-    # Try declared charset, then common Russian encodings
-    for enc in (charset, "utf-8", "cp1251", "koi8-r", "iso-8859-5", "latin-1"):
+    charset_lower = charset.lower().replace("-", "").replace("_", "")
+
+    # If declared charset is UTF-8, trust it — use errors="replace"
+    # to handle occasional corrupted bytes without falling to wrong encoding
+    if charset_lower in ("utf8",):
+        return payload.decode("utf-8", errors="replace")
+
+    # Non-UTF-8 declared charset: try it first, then UTF-8 strict, then fallbacks
+    for enc in (charset, "utf-8"):
+        try:
+            return payload.decode(enc)
+        except (UnicodeDecodeError, LookupError, AttributeError):
+            continue
+
+    # Last resort fallbacks
+    for enc in ("cp1251", "koi8-r", "iso-8859-5", "latin-1"):
         try:
             return payload.decode(enc)
         except (UnicodeDecodeError, LookupError):
             continue
+
+    return payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
     return payload.decode("utf-8", errors="replace")
 
 
@@ -260,21 +284,148 @@ def _convert_pdf_to_text(data: bytes) -> str | None:
     return None
 
 
-def can_view(content_type: str) -> bool:
-    """Check if we can convert this content type for terminal viewing."""
+def _can_view_image() -> bool:
+    """Check if we can convert images to ASCII art."""
+    if _tool_available("chafa"):
+        return True
+    if _tool_available("jp2a"):
+        return True
+    try:
+        from PIL import Image
+        return True
+    except ImportError:
+        return False
+
+
+def _image_to_ascii(data: bytes) -> str | None:
+    """Convert image bytes to ASCII art for terminal viewing."""
+    from tep.utils import get_terminal_width, get_terminal_height
+
+    width = min(get_terminal_width() - 2, 120)
+    height = get_terminal_height() - 5
+
+    # Try chafa first (best quality — supports Unicode block chars + colors)
+    if _tool_available("chafa"):
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as f:
+                f.write(data)
+                tmp = f.name
+            result = subprocess.run(
+                ["chafa", "--size", f"{width}x{height}", tmp],
+                capture_output=True, timeout=10,
+            )
+            os.unlink(tmp)
+            if result.returncode == 0 and result.stdout:
+                return result.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+
+    # Try jp2a (JPEG only, pure ASCII)
+    if _tool_available("jp2a"):
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+                f.write(data)
+                tmp = f.name
+            result = subprocess.run(
+                ["jp2a", "--width", str(width), tmp],
+                capture_output=True, timeout=10,
+            )
+            os.unlink(tmp)
+            if result.returncode == 0 and result.stdout:
+                return result.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+
+    # Fallback: Pillow-based ASCII art
+    try:
+        return _pillow_ascii(data, width, height)
+    except Exception:
+        return None
+
+
+def _pillow_ascii(data: bytes, width: int, height: int) -> str | None:
+    """Convert image to ASCII art using Pillow."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    import io
+    ASCII_CHARS = " .:-=+*#%@"
+
+    try:
+        img = Image.open(io.BytesIO(data))
+        # Terminal chars are ~2x taller than wide, so double the width ratio
+        aspect = img.height / img.width
+        new_w = width
+        new_h = int(new_w * aspect * 0.5)  # 0.5 compensates for char aspect ratio
+        new_h = min(new_h, height)
+        if new_h < 1:
+            new_h = 1
+
+        img = img.convert("L")  # grayscale
+        img = img.resize((new_w, new_h))
+
+        lines = []
+        for y in range(new_h):
+            line = ""
+            for x in range(new_w):
+                pixel = img.getpixel((x, y))
+                idx = pixel * (len(ASCII_CHARS) - 1) // 255
+                line += ASCII_CHARS[idx]
+            lines.append(line)
+
+        return "\n".join(lines)
+    except Exception:
+        return None
+
+
+def _effective_type(content_type: str, filename: str) -> str:
+    """Determine effective content type using both MIME type and file extension.
+    Handles application/octet-stream with known extensions."""
     ct = content_type.lower()
+    if ct not in ("application/octet-stream", "application/binary", ""):
+        return ct
+    # Guess from extension
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    ext_map = {
+        "pdf": "application/pdf",
+        "html": "text/html",
+        "htm": "text/html",
+        "csv": "text/csv",
+        "txt": "text/plain",
+        "md": "text/markdown",
+        "xml": "text/xml",
+        "json": "application/json",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "bmp": "image/bmp",
+        "webp": "image/webp",
+        "svg": "image/svg+xml",
+        "ico": "image/x-icon",
+    }
+    return ext_map.get(ext, ct)
+
+
+def can_view(content_type: str, filename: str = "") -> bool:
+    """Check if we can convert this content type for terminal viewing."""
+    ct = _effective_type(content_type, filename)
     if ct == "text/html":
-        return True  # always have at least regex fallback
+        return True
     if ct == "application/pdf":
         return _tool_available("pdftotext") or _tool_available("mutool")
-    if ct == "text/csv":
+    if ct in ("text/csv", "text/plain", "text/xml", "text/markdown", "application/json"):
         return True
+    if ct.startswith("image/"):
+        return _can_view_image()
     return False
 
 
 def convert_for_viewing(attachment: Attachment) -> str | None:
     """Convert attachment to text for viewing. Returns text or None."""
-    ct = attachment.content_type.lower()
+    ct = _effective_type(attachment.content_type, attachment.filename)
 
     if ct == "text/html":
         try:
@@ -286,12 +437,34 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
     if ct == "application/pdf":
         return _convert_pdf_to_text(attachment.data)
 
-    if ct == "text/csv":
+    if ct == "application/json":
         try:
+            import json
             text = attachment.data.decode("utf-8", errors="replace")
-            return text
+            parsed = json.loads(text)
+            return json.dumps(parsed, ensure_ascii=False, indent=2)
+        except (json.JSONDecodeError, Exception):
+            # Invalid JSON — show raw
+            return attachment.data.decode("utf-8", errors="replace")
+
+    if ct == "text/xml":
+        try:
+            import xml.dom.minidom
+            text = attachment.data.decode("utf-8", errors="replace")
+            dom = xml.dom.minidom.parseString(text)
+            return dom.toprettyxml(indent="  ")
+        except Exception:
+            # Invalid XML — show raw
+            return attachment.data.decode("utf-8", errors="replace")
+
+    if ct in ("text/plain", "text/csv", "text/markdown"):
+        try:
+            return attachment.data.decode("utf-8", errors="replace")
         except Exception:
             return None
+
+    if ct.startswith("image/"):
+        return _image_to_ascii(attachment.data)
 
     return None
 
