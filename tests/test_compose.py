@@ -3,7 +3,13 @@
 import unittest
 from unittest.mock import MagicMock
 
-from tep.services.compose import build_forward, build_reply, parse_email_content
+from tep.services.compose import (
+    _validate_email,
+    _validate_email_list,
+    build_forward,
+    build_reply,
+    parse_email_content,
+)
 
 
 class TestParseEmailContent(unittest.TestCase):
@@ -116,6 +122,70 @@ class TestBuildForward(unittest.TestCase):
 
         r = build_forward(msg)
         self.assertEqual(r["subject"], "Fwd: Hello")
+
+
+class TestValidateEmail(unittest.TestCase):
+    def test_simple(self):
+        self.assertTrue(_validate_email("user@example.com"))
+
+    def test_with_name(self):
+        self.assertTrue(_validate_email("John Doe <john@example.com>"))
+
+    def test_with_quotes(self):
+        self.assertTrue(_validate_email('"John" <john@example.com>'))
+
+    def test_subdomain(self):
+        self.assertTrue(_validate_email("user@mail.example.co.uk"))
+
+    def test_plus_addressing(self):
+        self.assertTrue(_validate_email("user+tag@example.com"))
+
+    def test_no_at(self):
+        self.assertFalse(_validate_email("not-an-email"))
+
+    def test_no_domain(self):
+        self.assertFalse(_validate_email("user@"))
+
+    def test_no_tld(self):
+        self.assertFalse(_validate_email("user@localhost"))
+
+    def test_empty(self):
+        self.assertFalse(_validate_email(""))
+
+    def test_spaces(self):
+        self.assertFalse(_validate_email("user @example.com"))
+
+    def test_double_at(self):
+        self.assertFalse(_validate_email("user@@example.com"))
+
+
+class TestValidateEmailList(unittest.TestCase):
+    def test_single_valid(self):
+        ok, bad = _validate_email_list("user@example.com")
+        self.assertTrue(ok)
+        self.assertEqual(bad, [])
+
+    def test_multiple_valid(self):
+        ok, bad = _validate_email_list("a@b.com, c@d.com, e@f.org")
+        self.assertTrue(ok)
+
+    def test_one_invalid(self):
+        ok, bad = _validate_email_list("a@b.com, bad-email, c@d.com")
+        self.assertFalse(ok)
+        self.assertEqual(bad, ["bad-email"])
+
+    def test_all_invalid(self):
+        ok, bad = _validate_email_list("nope, also-nope")
+        self.assertFalse(ok)
+        self.assertEqual(len(bad), 2)
+
+    def test_empty(self):
+        ok, bad = _validate_email_list("")
+        self.assertTrue(ok)
+
+    def test_with_name_format(self):
+        ok, bad = _validate_email_list("Alice <alice@x.com>, bob@y.com")
+        self.assertTrue(ok)
 
 
 if __name__ == "__main__":

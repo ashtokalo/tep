@@ -729,6 +729,37 @@ class ImapClient:
             return f"Ошибка сохранения в Отправленные: {e}"
 
 
+    def append_to_drafts(self, message_bytes: bytes) -> str | None:
+        """Save draft to Drafts folder via IMAP APPEND. Returns error or None."""
+        self._check_connection()
+        if not self._conn:
+            return "Нет соединения"
+        try:
+            drafts_names = ["Drafts", "INBOX.Drafts", "[Gmail]/Drafts",
+                            "Черновики", "[Gmail]/Черновики", "Draft"]
+            drafts_folder = None
+            folders = self.get_folders()
+            for f in folders:
+                if f.raw_name in drafts_names or f.name.lower() in (
+                    "черновики", "drafts", "draft",
+                ):
+                    drafts_folder = f.raw_name
+                    break
+
+            if not drafts_folder:
+                return "Папка Черновики не найдена"
+
+            import time as _time
+            quoted = f'"{drafts_folder}"' if " " in drafts_folder else drafts_folder
+            self._conn.append(quoted, "\\Draft",
+                            imaplib.Time2Internaldate(_time.time()),
+                            message_bytes)
+            return None
+        except Exception as e:
+            logger.error("Failed to append to drafts: %s", e)
+            return f"Ошибка сохранения в Черновики: {e}"
+
+
 # Folder name translation
 
 _FOLDER_NAMES = {

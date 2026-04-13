@@ -20,6 +20,9 @@ KEY_PAGE_UP = "page_up"
 KEY_PAGE_DOWN = "page_down"
 KEY_HOME = "home"
 KEY_END = "end"
+KEY_DELETE = "delete"
+KEY_CTRL_LEFT = "ctrl_left"
+KEY_CTRL_RIGHT = "ctrl_right"
 
 _fd = sys.stdin.fileno()
 
@@ -114,12 +117,33 @@ def read_key() -> str:
                 return KEY_HOME
             if b3 == 0x46:  # F
                 return KEY_END
+            if b3 == 0x33:  # 3 — Delete: \x1b[3~
+                _read_byte()  # consume ~
+                return KEY_DELETE
             if b3 == 0x35:  # 5 — Page Up: \x1b[5~
                 _read_byte()  # consume ~
                 return KEY_PAGE_UP
             if b3 == 0x36:  # 6 — Page Down: \x1b[6~
                 _read_byte()  # consume ~
                 return KEY_PAGE_DOWN
+            if b3 == 0x31:  # 1 — modified keys: \x1b[1;5C etc
+                b4 = _read_byte()
+                if b4 == 0x3B:  # ;
+                    b5 = _read_byte()  # modifier (5=Ctrl)
+                    b6 = _read_byte()  # direction
+                    if b5 == 0x35:  # Ctrl
+                        if b6 == 0x43:  # C — Ctrl+Right
+                            return KEY_CTRL_RIGHT
+                        if b6 == 0x44:  # D — Ctrl+Left
+                            return KEY_CTRL_LEFT
+                        if b6 == 0x41:  # A — Ctrl+Up (ignore, not Escape)
+                            return KEY_UP
+                        if b6 == 0x42:  # B — Ctrl+Down (ignore, not Escape)
+                            return KEY_DOWN
+                # Consume rest of unknown sequence
+                while _has_byte(0.01):
+                    _read_byte()
+                return KEY_ESCAPE
             # Unknown CSI — consume remaining bytes
             while _has_byte(0.01):
                 _read_byte()
@@ -153,47 +177,15 @@ def check_cancel() -> bool:
     return False
 
 
-def read_line_raw(prompt: str = ":", prefill: str = "") -> str | None:
-    """Read a line in raw mode with echo. Returns None if cancelled with Escape.
+def read_line_raw(prompt: str = ":", prefill: str = "",
+                   history=None) -> str | None:
+    """Read a line with full editing. Returns None if cancelled.
 
-    Prompt is assumed to already be on screen (via render_command_prompt).
-    Only the editable buffer (prefill + user input) is managed here.
-    Uses ANSI escape: \\033[K (erase to end of line) to avoid corrupting prompt.
+    Supports: ←→ cursor, Home/End, Ctrl+←→ word jump, Backspace/Delete,
+    Ctrl+U/K/W, ↑↓ history (if provided).
     """
-    sys.stdout.write(prompt + prefill)
-    sys.stdout.flush()
-    buf = prefill
-    # Save cursor position after prompt using the length of what we just wrote
-    # We'll redraw only the buffer portion using \b and \033[K
-    while True:
-        key = read_key()
-        if key == KEY_ENTER:
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
-            return buf
-        if key == KEY_ESCAPE or key == "\x03":
-            # Erase buffer: move back len(buf) chars, clear to end of line
-            sys.stdout.write("\b" * len(buf) + "\033[K")
-            sys.stdout.flush()
-            return None
-        if key == KEY_BACKSPACE:
-            if buf:
-                buf = buf[:-1]
-                # Move back one char, erase to end of line, rewrite nothing
-                sys.stdout.write("\b \b")
-                sys.stdout.flush()
-            continue
-        if key == KEY_SPACE:
-            buf += " "
-            sys.stdout.write(" ")
-            sys.stdout.flush()
-        elif isinstance(key, str) and len(key) >= 1 and key not in (
-            KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
-            KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END,
-        ):
-            buf += key
-            sys.stdout.write(key)
-            sys.stdout.flush()
+    from tep.line_editor import LineEditor
+    return LineEditor().read(prompt, prefill=prefill, history=history)
 
 
 def confirm(message: str) -> bool:
@@ -210,63 +202,13 @@ def confirm(message: str) -> bool:
     return result
 
 
-def read_input_cooked(prompt: str) -> str | None:
-    """Read a line in raw mode with echo. Escape/Ctrl+C cancels and returns None."""
-    sys.stdout.write(prompt)
-    sys.stdout.flush()
-    buf = ""
-    while True:
-        key = read_key()
-        if key == KEY_ENTER:
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
-            return buf
-        if key == KEY_ESCAPE or key == "\x03":
-            sys.stdout.write("\b" * len(buf) + "\033[K")
-            sys.stdout.flush()
-            return None
-        if key == KEY_BACKSPACE:
-            if buf:
-                buf = buf[:-1]
-                sys.stdout.write("\b \b")
-                sys.stdout.flush()
-            continue
-        if key == KEY_SPACE:
-            buf += " "
-            sys.stdout.write(" ")
-            sys.stdout.flush()
-        elif isinstance(key, str) and len(key) >= 1 and key not in (
-            KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
-            KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END,
-        ):
-            buf += key
-            sys.stdout.write(key)
-            sys.stdout.flush()
+def read_input_cooked(prompt: str, prefill: str | None = None) -> str | None:
+    """Read a line with full editing. Returns None if cancelled."""
+    from tep.line_editor import LineEditor
+    return LineEditor().read(prompt, prefill=prefill or "")
 
 
 def read_password(prompt: str = "Пароль: ") -> str | None:
-    """Read password in raw mode without echo. Escape/Ctrl+C cancels and returns None."""
-    sys.stdout.write(prompt)
-    sys.stdout.flush()
-    buf = ""
-    while True:
-        key = read_key()
-        if key == KEY_ENTER:
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
-            return buf
-        if key == KEY_ESCAPE or key == "\x03":  # Escape or Ctrl+C
-            sys.stdout.write("\r" + " " * (len(prompt) + len(buf) + 2) + "\r")
-            sys.stdout.flush()
-            return None
-        if key == KEY_BACKSPACE:
-            if buf:
-                buf = buf[:-1]
-            continue
-        if key == KEY_SPACE:
-            buf += " "
-        elif isinstance(key, str) and len(key) >= 1 and key not in (
-            KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
-            KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END,
-        ):
-            buf += key
+    """Read password without echo. Returns None if cancelled."""
+    from tep.line_editor import LineEditor
+    return LineEditor().read(prompt, hidden=True)

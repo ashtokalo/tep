@@ -18,6 +18,7 @@ DEFAULT_ALIASES = {
     "help": ["помощь"],
     "menu": ["меню"],
     "find": ["поиск", "search"],
+    "cd": ["перейти", "go"],
 }
 
 # Domain -> (imap_server, smtp_server)

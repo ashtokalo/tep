@@ -325,27 +325,36 @@ class ReaderScreen(Screen):
         ))
 
     def _compose_and_send(self, to: str, cc: str, subject: str, body: str) -> ScreenResult:
-        """Open editor, then send."""
-        from tep.services.compose import open_editor_and_parse, send_message
+        """Interactive compose with header input + editor + preview menu."""
+        from tep.services.compose import compose_interactive, send_message
         acc = self.config.get_account(self.account_id)
         if not acc:
             return ScreenResult.none()
 
-        parsed = open_editor_and_parse(self.config, to, cc, subject, body)
-        if not parsed:
-            writeln(red("Нет получателя, отправка отменена"))
+        result = compose_interactive(self.config, to, cc, subject, body)
+        if not result:
             return ScreenResult.none()
 
-        if confirm("Отправить? (y/n)"):
+        if result.get("draft"):
+            from tep.services.compose import save_draft
             imap = self.connections.get(self.account_id)
-            err = send_message(acc, imap, parsed["to"], parsed["cc"],
-                             parsed["subject"], parsed["body"])
+            err = save_draft(acc, imap, result)
             if err:
                 writeln(red(err))
             else:
-                writeln("Отправлено!")
+                writeln("Сохранено в черновики.")
+            return ScreenResult.none()
+
+        imap = self.connections.get(self.account_id)
+        err = send_message(acc, imap, result["to"], result["cc"],
+                         result["subject"], result["body"],
+                         result.get("attachments"), result.get("bcc"),
+                         result.get("priority", False),
+                         result.get("read_receipt", False))
+        if err:
+            writeln(red(err))
         else:
-            writeln("Отменено.")
+            writeln("Отправлено!")
         return ScreenResult.none()
 
     def _fetch_by_index(self, idx: int) -> MessageInfo | None:

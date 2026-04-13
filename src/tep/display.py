@@ -62,10 +62,15 @@ def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0):
 
 def render_command_prompt(parts: list[str]):
     """Print the command mode prompt. Always direct to stdout."""
-    path = "/".join(parts) if parts else "tep"
-    prompt = f"{bold(path)} {bold(cyan(':'))} "
+    prompt = build_command_prompt(parts)
     sys.stdout.write(prompt)
     sys.stdout.flush()
+
+
+def build_command_prompt(parts: list[str]) -> str:
+    """Build command prompt string (with ANSI codes)."""
+    path = "/".join(parts) if parts else "tep"
+    return f"{bold(path)} {bold(cyan(':'))} "
 
 
 def paginate(items: list, page: int) -> tuple[list, int]:

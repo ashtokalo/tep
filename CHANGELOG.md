@@ -2,6 +2,49 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.3] - 2026-04-12
+
+### Interactive compose (replaces editor-only flow)
+- Inline header input via LineEditor: To, Cc, Bcc, Subject — with email validation
+- $EDITOR opens only for message body, not headers
+- Preview menu after editing: send, edit text, add/remove attachments, toggle priority/read-receipt, save draft
+- Email validation: regex check per address, multiple via comma, re-prompt on error with current value for editing
+- BCC (blind carbon copy) support — saved in drafts, used in SMTP send, not visible to recipients
+- Priority flag — toggleable, adds `X-Priority: 1` + `Importance: high` headers
+- Read receipt — toggleable, adds `Disposition-Notification-To` header
+- Attachments in outgoing mail — MIME multipart with base64, any file type
+- `compose N` from message list — loads draft by number, pre-fills all fields including attachments/BCC/priority
+- After send from draft — old draft auto-deleted
+- After re-save draft — old draft replaced
+- `answer N` / `forward N` from message list — uses interactive compose (not old editor flow)
+- `answer N quick text` — still sends immediately without editor
+
+### IMAP Drafts
+- `append_to_drafts()` — saves to Drafts/Черновики folder with `\Draft` flag
+- `save_draft()` in compose service — builds full MIME message with all fields and attachments
+- Round-trip: compose → save draft → open draft → edit → send (BCC, priority, attachments preserved)
+
+### LineEditor
+- Universal line editor replacing `read_line_raw`, `read_input_cooked`, `read_password`
+- Cursor: ←→, Home/End, Ctrl+A/E
+- Word navigation: Ctrl+←→
+- Deletion: Backspace, Delete, Ctrl+U (clear), Ctrl+K (kill to end), Ctrl+W (kill word)
+- History: ↑↓ with current input preserved, persisted to `~/.cache/tep/history`
+- Hidden mode for passwords
+- ANSI-aware prompt: `_visible_len()` strips escape codes for cursor positioning
+- Ctrl+Up/Down no longer trigger Escape (mapped to Up/Down)
+
+### Navigation
+- `cd` command in TUI: `cd 1/Входящие`, `cd ..`, `cd ~`, `cd 0`
+- Direct launch: `tep 1/Входящие` opens TUI at specified path (replaces `--account`)
+- Delete key support (`\033[3~`)
+
+### Additional tests
+- `test_bodystructure.py` — 19 tests: _find_text_part, _calc_part_number, _has_attachments
+- `test_sanitize.py` — 36 tests: sanitize() and _clean_preview()
+- `test_compose.py` — 17 new tests: _validate_email, _validate_email_list
+- Total: 143 tests (was 126)
+
 ## [0.2.0] - 2026-04-12
 
 ### Service layer

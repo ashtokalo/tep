@@ -164,6 +164,7 @@ class MessagesScreen(Screen):
             "r": "answer", "ответить": "answer",
             "aa": "answer-all", "всем": "answer-all",
             "переслать": "forward",
+            "написать": "compose", "new": "compose",
         }
         cmd = alias_map.get(cmd, cmd)
 
@@ -175,11 +176,101 @@ class MessagesScreen(Screen):
             return self._handle_find(args)
         if cmd in ("answer", "answer-all", "forward") and args:
             return self._handle_reply_from_list(cmd, args)
+        if cmd == "compose" and args:
+            return self._handle_compose_from_draft(args)
+        return ScreenResult.none()
+
+    def _handle_compose_from_draft(self, args: str) -> ScreenResult:
+        """Open compose with fields pre-filled from a draft message."""
+        try:
+            idx = int(args.strip())
+        except ValueError:
+            writeln(red("Укажите номер письма, например: compose 0"))
+            return ScreenResult.none()
+
+        if idx < 0 or idx >= len(self._page_messages):
+            writeln(red("Нет письма с таким номером"))
+            return ScreenResult.none()
+
+        msg_info = self._page_messages[idx]
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        from tep.mime_handler import parse_message
+        render_status("Загрузка черновика...")
+        msg = client.fetch_message(self.folder_raw, msg_info.uid)
+        if not msg:
+            writeln(red("Не удалось загрузить письмо"))
+            return ScreenResult.none()
+
+        parsed = parse_message(msg)
+
+        # Extract attachments from parsed message
+        att_list = [(a.filename, a.data) for a in parsed.attachments]
+
+        # Check priority/read-receipt from original headers
+        priority = False
+        read_receipt = False
+        raw_priority = msg.get("X-Priority", "") or msg.get("Importance", "")
+        if "1" in raw_priority or "high" in raw_priority.lower():
+            priority = True
+        if msg.get("Disposition-Notification-To"):
+            read_receipt = True
+
+        from tep.services.compose import compose_interactive, send_message, save_draft
+        acc = self.config.get_account(self.account_id)
+        if not acc:
+            return ScreenResult.none()
+
+        # Extract Bcc from raw message (parse_message doesn't store it)
+        from tep.services.encoding import decode_header
+        bcc_raw = decode_header(msg.get("Bcc", ""))
+
+        result = compose_interactive(
+            self.config,
+            to=parsed.to_addr,
+            cc=parsed.cc_addr,
+            subject=parsed.subject,
+            body=parsed.text_body or "",
+            bcc=bcc_raw,
+            attachments=att_list,
+            priority=priority,
+            read_receipt=read_receipt,
+        )
+        if not result:
+            return ScreenResult.none()
+
+        imap = self._get_client()
+
+        if result.get("draft"):
+            err = save_draft(acc, imap, result)
+            if err:
+                writeln(red(err))
+            else:
+                # Delete old draft
+                client.delete_message(self.folder_raw, msg_info.uid)
+                self.modified = True
+                writeln("Сохранено в черновики (старый черновик удалён).")
+            return ScreenResult.none()
+
+        err = send_message(acc, imap, result["to"], result["cc"],
+                         result["subject"], result["body"],
+                         result.get("attachments"), result.get("bcc"),
+                         result.get("priority", False),
+                         result.get("read_receipt", False))
+        if err:
+            writeln(red(err))
+        else:
+            # Delete draft after successful send
+            client.delete_message(self.folder_raw, msg_info.uid)
+            self.modified = True
+            writeln("Отправлено! (черновик удалён)")
         return ScreenResult.none()
 
     def _handle_reply_from_list(self, cmd: str, args: str) -> ScreenResult:
-        """Handle answer/forward from message list: 'answer 3 quick text' or 'answer 3'."""
-        # Parse: first token is message number, rest is optional quick reply text
+        """Handle answer/forward from message list.
+        'answer 3' — interactive compose, 'answer 3 text' — quick send."""
         tokens = args.split(None, 1)
         try:
             idx = int(tokens[0])
@@ -194,14 +285,12 @@ class MessagesScreen(Screen):
             return ScreenResult.none()
 
         msg_info = self._page_messages[idx]
-
-        # Fetch full message for reply headers
         client = self._get_client()
         if not client:
             return ScreenResult.none()
 
         from tep.mime_handler import parse_message
-        from tep.utils import format_date_full
+        from tep.services.compose import build_reply, build_forward, compose_interactive, send_message
         render_status("Загрузка письма...")
         msg = client.fetch_message(self.folder_raw, msg_info.uid)
         if not msg:
@@ -210,116 +299,67 @@ class MessagesScreen(Screen):
 
         parsed = parse_message(msg)
 
-        # Build reply
-        to = parsed.from_addr
-        cc = ""
-        if cmd == "answer-all" and parsed.cc_addr:
-            cc = parsed.cc_addr
+        # Build reply/forward data
         if cmd == "forward":
-            to = ""
-
-        subject = parsed.subject
-        if cmd == "forward":
-            if not subject.lower().startswith("fwd:"):
-                subject = f"Fwd: {subject}"
+            r = build_forward(parsed)
         else:
-            if not subject.lower().startswith("re:"):
-                subject = f"Re: {subject}"
+            r = build_reply(parsed, reply_all=(cmd == "answer-all"))
+
+        acc = self.config.get_account(self.account_id)
+        if not acc:
+            return ScreenResult.none()
 
         if quick_text:
-            # Quick reply — send immediately without editor
+            # Quick reply — send immediately
+            from tep.utils import format_date_full
             body = quick_text
             if cmd != "forward":
                 quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
                 body += f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
 
-            acc = self.config.get_account(self.account_id)
-            if not acc:
-                return ScreenResult.none()
-
             from tep.input import confirm
-            writeln(f"Кому: {to}")
-            if cc:
-                writeln(f"Копия: {cc}")
-            writeln(f"Тема: {subject}")
+            writeln(f"Кому: {r['to']}")
+            writeln(f"Тема: {r['subject']}")
             writeln(f"Текст: {quick_text}")
             if not confirm("Отправить? (y/n)"):
                 return ScreenResult.none()
 
-            from tep.smtp_client import SmtpClient
-            smtp = SmtpClient()
-            to_addrs = [a.strip() for a in to.split(",") if a.strip()]
-            cc_addrs = [a.strip() for a in cc.split(",") if a.strip()]
+            to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
+            cc_addrs = [a.strip() for a in r["cc"].split(",") if a.strip()]
             imap = self._get_client()
-            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subject, body)
+            err = send_message(acc, imap, to_addrs, cc_addrs, r["subject"], body)
             if err:
                 writeln(red(err))
             else:
                 writeln("Отправлено!")
             return ScreenResult.none()
-        else:
-            # Open editor for full reply
-            import os
-            import tempfile
-            acc = self.config.get_account(self.account_id)
-            if not acc:
-                return ScreenResult.none()
 
-            if cmd == "forward":
-                body = (
-                    f"\n\n---------- Пересланное сообщение ----------\n"
-                    f"От: {parsed.from_addr}\nДата: {format_date_full(parsed.date)}\n"
-                    f"Тема: {parsed.subject}\nКому: {parsed.to_addr}\n\n"
-                    f"{parsed.text_body or ''}"
-                )
-            else:
-                quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
-                body = f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
-
-            content = f"To: {to}\nCc: {cc}\nSubject: {subject}\n\n{body}"
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".eml", delete=False,
-                                             encoding="utf-8") as f:
-                f.write(content)
-                tmp = f.name
-
-            editor = self.config.get_editor()
-            os.system(f"{editor} {tmp}")
-
-            try:
-                with open(tmp, "r", encoding="utf-8") as f:
-                    edited = f.read()
-                os.unlink(tmp)
-            except Exception:
-                return ScreenResult.none()
-
-            header_part, _, body_part = edited.partition("\n\n")
-            headers = {}
-            for line in header_part.splitlines():
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    headers[k.strip()] = v.strip()
-
-            to_addrs = [a.strip() for a in headers.get("To", "").split(",") if a.strip()]
-            cc_addrs = [a.strip() for a in headers.get("Cc", "").split(",") if a.strip()]
-            subj = headers.get("Subject", subject)
-
-            if not to_addrs:
-                writeln(red("Нет получателя, отправка отменена"))
-                return ScreenResult.none()
-
-            from tep.input import confirm
-            if confirm("Отправить? (y/n)"):
-                from tep.smtp_client import SmtpClient
-                smtp = SmtpClient()
-                imap = self._get_client()
-                err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subj, body_part)
-                if err:
-                    writeln(red(err))
-                else:
-                    writeln("Отправлено!")
-            else:
-                writeln("Отменено.")
+        # Interactive compose with menu
+        result = compose_interactive(
+            self.config,
+            to=r["to"], cc=r["cc"], subject=r["subject"], body=r["body"],
+        )
+        if not result:
             return ScreenResult.none()
+
+        if result.get("draft"):
+            from tep.services.compose import save_draft
+            imap = self._get_client()
+            err = save_draft(acc, imap, result)
+            writeln("Сохранено в черновики." if not err else red(err))
+            return ScreenResult.none()
+
+        imap = self._get_client()
+        err = send_message(acc, imap, result["to"], result["cc"],
+                         result["subject"], result["body"],
+                         result.get("attachments"), result.get("bcc"),
+                         result.get("priority", False),
+                         result.get("read_receipt", False))
+        if err:
+            writeln(red(err))
+        else:
+            writeln("Отправлено!")
+        return ScreenResult.none()
 
     def get_command_prefill(self, cmd: str) -> str:
         if cmd == "move":

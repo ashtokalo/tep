@@ -66,7 +66,8 @@ HELP_TEXT = """
   move 1 3 5                Переместить несколько писем в папку
   delete 1 3 5              Удалить несколько писем
   find текст                Поиск писем (в папке или по всему аккаунту)
-  (Esc — отмена, Backspace — редактирование)
+  cd 1/Входящие             Перейти в папку (cd .., cd ~, cd 0)
+  (Esc — отмена, ←→ курсор, Ctrl+←→ по словам, ↑↓ история)
 """.strip()
 
 
@@ -79,6 +80,10 @@ class App:
         self._stack: list[Screen] = []
         self._new_mail_accounts: dict[int, str] = {}  # account_id -> change_type
         self._exit_requested = False
+        # Command history (persisted to ~/.cache/tep/history)
+        from tep.line_editor import InputHistory
+        from tep.config import get_cache_dir
+        self._cmd_history = InputHistory(str(get_cache_dir() / "history"))
         # SQLite cache
         from tep.cache import Cache
         self.cache = Cache()
@@ -205,10 +210,11 @@ class App:
 
     def _enter_command_mode(self, screen: Screen, prefill: str):
         """Enter : command mode with optional prefill."""
+        from tep.display import build_command_prompt
         sys.stdout.write("\r\033[K")
         sys.stdout.flush()
-        render_command_prompt(screen.get_breadcrumb())
-        cmd = read_line_raw("", prefill)
+        prompt = build_command_prompt(screen.get_breadcrumb())
+        cmd = read_line_raw(prompt, prefill, history=self._cmd_history)
         if not cmd:
             return
 
@@ -240,9 +246,18 @@ class App:
             read_key()
             return
 
-        # Compose is global — works from any screen
+        # cd — navigate to path
+        if resolved == "cd" and cmd_args:
+            self._handle_cd(cmd_args)
+            return
+
+        # Compose — global if no args, delegated to screen if has args (e.g. compose 0)
         if resolved == "compose":
-            self._handle_compose()
+            if cmd_args:
+                result = screen.handle_command(cmd)
+                self._handle_result(result)
+            else:
+                self._handle_compose()
             return
 
         # Find — delegate to screen, which knows the context
@@ -413,8 +428,7 @@ class App:
 
     def _handle_compose(self):
         """Handle compose from any context — find the active account."""
-        from tep.services.compose import open_editor_and_parse, send_message
-        from tep.input import confirm
+        from tep.services.compose import compose_interactive, send_message
 
         account_id = None
         for screen in reversed(self._stack):
@@ -431,21 +445,51 @@ class App:
         if not acc:
             return
 
-        parsed = open_editor_and_parse(self.config)
-        if not parsed:
-            writeln(red("Нет получателя, отправка отменена"))
+        result = compose_interactive(self.config)
+        if not result:
             return
 
-        if confirm("Отправить? (y/n)"):
+        if result.get("draft"):
+            from tep.services.compose import save_draft
             imap = self.connections.get(account_id)
-            err = send_message(acc, imap, parsed["to"], parsed["cc"],
-                             parsed["subject"], parsed["body"])
+            err = save_draft(acc, imap, result)
             if err:
                 writeln(red(err))
             else:
-                writeln("Отправлено!")
+                writeln("Сохранено в черновики.")
+            return
+
+        imap = self.connections.get(account_id)
+        err = send_message(acc, imap, result["to"], result["cc"],
+                         result["subject"], result["body"],
+                         result.get("attachments"), result.get("bcc"),
+                         result.get("priority", False),
+                         result.get("read_receipt", False))
+        if err:
+            writeln(red(err))
         else:
-            writeln("Отменено.")
+            writeln("Отправлено!")
+
+    def _handle_cd(self, path: str):
+        """Navigate to path: cd 0, cd 1, cd 1/Входящие, cd .."""
+        path = path.strip()
+
+        if path == "..":
+            # Go up one level
+            if len(self._stack) > 1:
+                self._pop()
+            return
+
+        if path == "/" or path == "~":
+            # Go to root (accounts list)
+            self._go_to_menu()
+            return
+
+        # Navigate to absolute path — go to menu first, then navigate
+        self._go_to_menu()
+        self._start_path = path
+        self._navigate_to_start_path()
+        self._start_path = None
 
     def _navigate_to_start_path(self):
         """Auto-navigate to start_path if provided (e.g. '1', '1/Входящие', '0')."""

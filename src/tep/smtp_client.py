@@ -21,9 +21,13 @@ class SmtpClient:
         cc_addrs: list[str],
         subject: str,
         body: str,
+        attachments: list[tuple[str, bytes]] | None = None,
+        bcc_addrs: list[str] | None = None,
+        priority: bool = False,
+        read_receipt: bool = False,
     ) -> tuple[str | None, bytes]:
-        """Send an email. Returns (error_or_None, message_bytes).
-        message_bytes can be used for IMAP APPEND to Sent folder."""
+        """Send an email with optional attachments, BCC, priority, read receipt.
+        Returns (error_or_None, message_bytes)."""
         try:
             from email.utils import formatdate, make_msgid
 
@@ -35,10 +39,28 @@ class SmtpClient:
             msg["Subject"] = subject
             msg["Date"] = formatdate(localtime=True)
             msg["Message-ID"] = make_msgid()
+            if priority:
+                msg["X-Priority"] = "1"
+                msg["Importance"] = "high"
+            if read_receipt:
+                msg["Disposition-Notification-To"] = from_addr
             msg.attach(MIMEText(body, "plain", "utf-8"))
 
+            if attachments:
+                import mimetypes
+                from email.mime.base import MIMEBase
+                from email import encoders
+                for filename, data in attachments:
+                    ctype, _ = mimetypes.guess_type(filename)
+                    maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
+                    part = MIMEBase(maintype, subtype)
+                    part.set_payload(data)
+                    encoders.encode_base64(part)
+                    part.add_header("Content-Disposition", "attachment", filename=filename)
+                    msg.attach(part)
+
             msg_bytes = msg.as_bytes()
-            all_recipients = to_addrs + cc_addrs
+            all_recipients = to_addrs + cc_addrs + (bcc_addrs or [])
 
             if port == 465:
                 ctx = ssl.create_default_context()
@@ -61,13 +83,19 @@ class SmtpClient:
 
     def send_and_save(self, config_account: dict, imap_client,
                       to_addrs: list[str], cc_addrs: list[str],
-                      subject: str, body: str) -> str | None:
+                      subject: str, body: str,
+                      attachments: list[tuple[str, bytes]] | None = None,
+                      bcc_addrs: list[str] | None = None,
+                      priority: bool = False,
+                      read_receipt: bool = False) -> str | None:
         """Send email and save copy to Sent folder. Returns error or None."""
         err, msg_bytes = self.connect_and_send(
             config_account["smtp_server"],
             int(config_account.get("smtp_port", 587)),
             config_account["login"], config_account["password"],
             config_account["login"], to_addrs, cc_addrs, subject, body,
+            attachments=attachments, bcc_addrs=bcc_addrs,
+            priority=priority, read_receipt=read_receipt,
         )
         if err:
             return err
