@@ -19,10 +19,12 @@ logger = logging.getLogger(__name__)
 
 
 class AccountsScreen(Screen):
-    def __init__(self, config: Config, connections: dict[int, ImapClient], cache: Cache):
+    def __init__(self, config: Config, connections: dict[int, ImapClient],
+                 cache: Cache, connection_errors: dict[int, str] | None = None):
         self.config = config
         self.connections = connections
         self.cache = cache
+        self.connection_errors = connection_errors if connection_errors is not None else {}
         self.page = 0
         self.total_pages = 0
         self._items: list[dict] = []
@@ -47,6 +49,7 @@ class AccountsScreen(Screen):
                 "id": aid,
                 "name": acc.get("name", acc.get("login", "?")),
                 "unseen": unseen,
+                "error": self.connection_errors.get(aid),
             })
         # Settings
         items.append({"type": "settings", "name": "настройки"})
@@ -80,7 +83,7 @@ class AccountsScreen(Screen):
                     self._unseen_counts[aid] = 0
 
     def get_breadcrumb(self) -> list[str]:
-        return ["tep"]
+        return []
 
     def render(self):
         if not self._loaded:
@@ -94,7 +97,9 @@ class AccountsScreen(Screen):
             if item["type"] == "settings":
                 rows.append(item["name"])
             else:
-                rows.append(format_account_row(item["name"], item.get("unseen", 0)))
+                rows.append(format_account_row(
+                    item["name"], item.get("unseen", 0), item.get("error"),
+                ))
 
         render_list_items(rows)
         render_hint("q-выход  h-помощь")

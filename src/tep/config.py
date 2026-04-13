@@ -1,9 +1,12 @@
 """Configuration management: ~/.config/tep/settings.json"""
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_ALIASES = {
@@ -14,11 +17,16 @@ DEFAULT_ALIASES = {
     "export": ["сохранить"],
     "move": ["mv", "переместить"],
     "copy": ["cp", "копировать", "скопировать"],
+    "mark-read": ["mr", "прочитано"],
+    "mark-unread": ["mur", "непрочитано"],
+    "mark-important": ["mi", "важное"],
+    "mark-not-important": ["mni", "неважное"],
     "compose": ["написать", "new"],
     "quit": ["exit", "выход"],
     "help": ["помощь"],
     "top": ["меню"],
-    "grep": ["поиск", "search", "find"],
+    "grep": ["поиск-regex"],
+    "search": ["найти", "find"],
     "cd": ["перейти", "go"],
 }
 
@@ -51,6 +59,19 @@ def get_cache_dir() -> Path:
     return Path.home() / ".cache" / "tep"
 
 
+def get_smtp_credentials(account: dict) -> tuple[str, str]:
+    """Return (login, password) to use for SMTP for this account.
+    Optional 'smtp_login' / 'smtp_password' (or smtp_password_cmd resolved into
+    'smtp_password') override the main login/password — useful when sending
+    via a relay (SendGrid, Mailgun, corporate SMTP, etc.) different from the
+    receiving IMAP server."""
+    login = account.get("smtp_login") or account.get("login", "")
+    smtp_pw = account.get("smtp_password")
+    if smtp_pw is not None and smtp_pw != "":
+        return login, smtp_pw
+    return login, account.get("password", "")
+
+
 def guess_servers(email: str) -> tuple[str, str, str, str]:
     """Return (imap_server, imap_port, smtp_server, smtp_port) based on email domain."""
     domain = email.rsplit("@", 1)[-1].lower() if "@" in email else ""
@@ -68,6 +89,7 @@ class Config:
         self.message_list_preview: bool = False  # extended mode: show body preview
         self.accounts: list[dict] = []
         self.aliases: dict[str, list[str]] = dict(DEFAULT_ALIASES)
+        self.salt: str = ""
         self._data: dict = {}
 
     def load(self) -> bool:
@@ -83,16 +105,85 @@ class Config:
         stored_aliases = self._data.get("aliases", {})
         self.aliases = dict(DEFAULT_ALIASES)
         self.aliases.update(stored_aliases)
+        # Salt for password encryption (machine-bound). Generated lazily.
+        self.salt = self._data.get("salt", "")
+        if not self.salt:
+            from tep.crypto import generate_salt
+            self.salt = generate_salt()
+        # Resolve account passwords into in-memory acc["password"]
+        self._resolve_passwords()
         return True
 
+    def _resolve_passwords(self):
+        """Populate acc['password'] from password_cmd or password_encrypted.
+        Plaintext 'password' fields from old configs are ignored.
+
+        Also resolves optional SMTP-specific credentials into acc['smtp_password']
+        (from smtp_password_cmd or smtp_password_encrypted). Absence of these
+        means SMTP falls back to the main login/password (see
+        get_smtp_credentials())."""
+        from tep.crypto import decrypt, run_password_cmd
+
+        for acc in self.accounts:
+            # Main IMAP/SMTP password
+            cmd = acc.get("password_cmd")
+            if cmd:
+                pw = run_password_cmd(cmd)
+                acc["password"] = pw or ""
+            else:
+                enc = acc.get("password_encrypted")
+                if enc:
+                    pw = decrypt(enc, self.salt)
+                    acc["password"] = pw or ""
+                else:
+                    acc["password"] = ""
+
+            # Optional SMTP override
+            smtp_cmd = acc.get("smtp_password_cmd")
+            if smtp_cmd:
+                pw = run_password_cmd(smtp_cmd)
+                acc["smtp_password"] = pw or ""
+            else:
+                enc = acc.get("smtp_password_encrypted")
+                if enc:
+                    pw = decrypt(enc, self.salt)
+                    acc["smtp_password"] = pw or ""
+                # else: leave acc['smtp_password'] absent → falls back to main
+
     def save(self):
-        """Save config with 600 permissions."""
+        """Save config with 600 permissions. Passwords are encrypted with
+        Fernet+PBKDF2(machine-id, salt). password_cmd accounts skip encryption."""
+        from tep.crypto import encrypt, generate_salt
+
+        if not self.salt:
+            self.salt = generate_salt()
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Build serialized accounts (don't mutate self.accounts in memory)
+        serialized_accounts = []
+        for acc in self.accounts:
+            a = {k: v for k, v in acc.items()
+                 if k not in ("password", "password_encrypted",
+                              "smtp_password", "smtp_password_encrypted")}
+            # Main password
+            if not acc.get("password_cmd"):
+                pw = acc.get("password", "")
+                if pw:
+                    a["password_encrypted"] = encrypt(pw, self.salt)
+            # Optional SMTP password override
+            if not acc.get("smtp_password_cmd"):
+                smtp_pw = acc.get("smtp_password", "")
+                if smtp_pw:
+                    a["smtp_password_encrypted"] = encrypt(smtp_pw, self.salt)
+            serialized_accounts.append(a)
+
         self._data = {
+            "salt": self.salt,
             "editor": self.editor,
             "downloads_dir": self.downloads_dir,
             "message_list_preview": self.message_list_preview,
-            "accounts": self.accounts,
+            "accounts": serialized_accounts,
             "aliases": self.aliases,
         }
         with open(self.path, "w", encoding="utf-8") as f:

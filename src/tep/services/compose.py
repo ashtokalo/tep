@@ -441,7 +441,8 @@ def build_reply(parsed_message, reply_all: bool = False) -> dict:
 
 
 def build_forward(parsed_message) -> dict:
-    """Build forward headers and body."""
+    """Build forward headers, body, and carry over original attachments.
+    Returns dict with 'attachments' so the user can drop them via preview menu."""
     from tep.utils import format_date_full
     p = parsed_message
 
@@ -456,4 +457,7 @@ def build_forward(parsed_message) -> dict:
         f"{p.text_body or ''}"
     )
 
-    return {"to": "", "cc": "", "subject": subject, "body": body}
+    attachments = [(a.filename, a.data) for a in (p.attachments or [])]
+
+    return {"to": "", "cc": "", "subject": subject, "body": body,
+            "attachments": attachments}

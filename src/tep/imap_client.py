@@ -327,31 +327,53 @@ class ImapClient:
             if not name:
                 continue
 
-            # Get unseen count
-            unseen = 0
-            try:
-                raw_name = name
-                # Quote folder name for IMAP
-                quoted = f'"{name}"' if " " in name else name
-                st, cnt = self._conn.status(quoted, "(UNSEEN MESSAGES)")
-                if st == "OK" and cnt and cnt[0]:
-                    resp = cnt[0].decode("utf-8", errors="replace")
-                    m = re.search(r"UNSEEN\s+(\d+)", resp)
-                    if m:
-                        unseen = int(m.group(1))
-                    total = 0
-                    m = re.search(r"MESSAGES\s+(\d+)", resp)
-                    if m:
-                        total = int(m.group(1))
-            except Exception:
-                raw_name = name
-                total = 0
-
-            # Translate common IMAP folder names to Russian
+            unseen, total = self.get_folder_status(name)
             display_name = _translate_folder_name(name)
             folders.append(FolderInfo(display_name, name, unseen, total))
 
         return _sort_folders(folders)
+
+    def get_folder_status(self, raw_name: str) -> tuple[int, int]:
+        """Return (unseen, total) for a folder. Tries STATUS first;
+        if STATUS returns no useful data (some servers refuse it on the
+        currently-selected mailbox or on INBOX), falls back to
+        EXAMINE + SEARCH UNSEEN."""
+        if not self._conn:
+            return 0, 0
+        quoted = f'"{raw_name}"' if " " in raw_name else raw_name
+        # Primary: STATUS
+        try:
+            st, cnt = self._conn.status(quoted, "(UNSEEN MESSAGES)")
+            if st == "OK" and cnt and cnt[0]:
+                resp = cnt[0].decode("utf-8", errors="replace")
+                m_u = re.search(r"UNSEEN\s+(\d+)", resp)
+                m_t = re.search(r"MESSAGES\s+(\d+)", resp)
+                if m_u or m_t:
+                    return (int(m_u.group(1)) if m_u else 0,
+                            int(m_t.group(1)) if m_t else 0)
+        except Exception as e:
+            logger.debug("STATUS %s failed: %s", raw_name, e)
+        # Fallback: EXAMINE (read-only) + UID SEARCH UNSEEN
+        try:
+            st, data = self._conn.examine(quoted)
+            total = int(data[0]) if st == "OK" and data and data[0] else 0
+            st2, data2 = self._conn.uid("search", None, "UNSEEN")
+            unseen = (len(data2[0].split())
+                      if st2 == "OK" and data2 and data2[0] else 0)
+            return unseen, total
+        except Exception as e:
+            logger.debug("EXAMINE/SEARCH UNSEEN %s failed: %s", raw_name, e)
+        return 0, 0
+
+    def refresh_folder_counts(self, folders: list[FolderInfo]):
+        """Update unseen/total fields on existing FolderInfo objects in-place
+        via per-folder STATUS calls. Cheap: no LIST, no SELECT-state changes."""
+        if not folders:
+            return
+        for f in folders:
+            unseen, total = self.get_folder_status(f.raw_name)
+            f.unseen = unseen
+            f.total = total
 
     def select_folder(self, folder_name: str) -> int:
         """Select a folder. Returns message count."""
@@ -392,6 +414,41 @@ class ImapClient:
         except Exception as e:
             logger.error("Failed to get UIDs: %s", e)
             return []
+
+    def search_text(self, folder_name: str, query: str,
+                    constraint_uids: list[bytes] | None = None) -> list[bytes]:
+        """Pure server-side IMAP TEXT search. Returns matching UIDs (newest first).
+        Uses CHARSET UTF-8 for non-ASCII queries (RFC 3501 §6.4.4).
+        If constraint_uids given, narrows search to that UID set
+        (RFC 3501: 'UID SEARCH UID <set> TEXT ...')."""
+        self.select_folder(folder_name)
+        if constraint_uids is not None and not constraint_uids:
+            return []
+        is_ascii = all(ord(c) < 128 for c in query)
+        # Build UID-set string like '1,2,3' for the constraint
+        uid_set = None
+        if constraint_uids:
+            uid_set = b",".join(constraint_uids).decode("ascii")
+        try:
+            args: list = []
+            if not is_ascii:
+                args.extend(["CHARSET", "UTF-8"])
+            if uid_set:
+                args.extend(["UID", uid_set])
+            args.append("TEXT")
+            if is_ascii:
+                args.append(query)
+                status, data = self._conn.uid("search", None, *args)
+            else:
+                self._conn.literal = query.encode("utf-8")
+                status, data = self._conn.uid("search", *args)
+            if status == "OK" and data and data[0]:
+                uids = data[0].split()
+                uids.reverse()
+                return uids
+        except Exception as e:
+            logger.error("IMAP search_text failed for %r: %s", query, e)
+        return []
 
     def search_messages(self, folder_name: str, query: str) -> list[bytes]:
         """Search messages. Returns UIDs newest first.
@@ -641,6 +698,67 @@ class ImapClient:
             self._conn.uid("store", uid, "+FLAGS", "(\\Seen)")
         except Exception as e:
             logger.error("Failed to mark seen %s: %s", uid, e)
+
+    def mark_unseen(self, uid: str):
+        """Mark message as unseen (unread)."""
+        if not self._conn:
+            return
+        try:
+            self._conn.uid("store", uid, "-FLAGS", "(\\Seen)")
+        except Exception as e:
+            logger.error("Failed to mark unseen %s: %s", uid, e)
+
+    def set_seen_batch(self, folder_name: str, uids: list[str],
+                       seen: bool) -> tuple[int, int]:
+        """Mark multiple messages as read (seen=True) or unread (seen=False).
+        Returns (changed_count, error_count)."""
+        self.select_folder(folder_name)
+        op = "+FLAGS" if seen else "-FLAGS"
+        changed = 0
+        errors = 0
+        for uid in uids:
+            try:
+                self._conn.uid("store", uid, op, "(\\Seen)")
+                changed += 1
+            except Exception as e:
+                logger.error("Failed to set \\Seen on uid %s: %s", uid, e)
+                errors += 1
+        return changed, errors
+
+    def mark_flagged(self, uid: str):
+        """Set IMAP \\Flagged flag on a message."""
+        if not self._conn:
+            return
+        try:
+            self._conn.uid("store", uid, "+FLAGS", "(\\Flagged)")
+        except Exception as e:
+            logger.error("Failed to set \\Flagged on %s: %s", uid, e)
+
+    def mark_unflagged(self, uid: str):
+        """Remove IMAP \\Flagged flag from a message."""
+        if not self._conn:
+            return
+        try:
+            self._conn.uid("store", uid, "-FLAGS", "(\\Flagged)")
+        except Exception as e:
+            logger.error("Failed to clear \\Flagged on %s: %s", uid, e)
+
+    def set_flagged_batch(self, folder_name: str, uids: list[str],
+                          flagged: bool) -> tuple[int, int]:
+        """Mark multiple messages as important (\\Flagged) or not.
+        Returns (changed_count, error_count)."""
+        self.select_folder(folder_name)
+        op = "+FLAGS" if flagged else "-FLAGS"
+        changed = 0
+        errors = 0
+        for uid in uids:
+            try:
+                self._conn.uid("store", uid, op, "(\\Flagged)")
+                changed += 1
+            except Exception as e:
+                logger.error("Failed to set \\Flagged on uid %s: %s", uid, e)
+                errors += 1
+        return changed, errors
 
     def delete_message(self, folder_name: str, uid: str) -> str | None:
         """Delete message (move to Trash or flag). Returns error or None."""

@@ -62,13 +62,22 @@ HELP_TEXT = """
   x           export — сохранить (путь предзаполнен)
   c           compose — написать новое письмо
   m           move — переместить (в reader: сразу выбор папки)
-  g           grep — поиск (regex по отправителю, теме)
+  u           mark-unread — пометить непрочитанным (в reader: сразу, в списке: предзаполнение)
+  i           mark-important — пометить важным (в reader: сразу, в списке: предзаполнение)
+  s           search — серверный IMAP-поиск по тексту (быстро)
+  g           grep — клиентский поиск по regex (отправитель, тема)
 
 Режим команд (Enter → : → текст → Enter):
   reply-all / всем          Ответить всем
   move 1 3 5                Переместить несколько писем в папку
+  copy 1 3 /1/Архив         Скопировать письма (как move, но без удаления исходных)
+  mark-read 1 3 5           Пометить письма как прочитанные
+  mark-unread 1 3 5         Пометить письма как непрочитанные
+  mark-important 1 3        Пометить письма как важные (\\Flagged)
+  mark-not-important 1 3    Снять отметку важного
   delete 1 3 5              Удалить несколько писем
-  grep текст                Поиск писем (regex; в папке или по всему аккаунту)
+  search текст              Серверный IMAP-поиск (быстро, по полному тексту письма)
+  grep текст                Клиентский regex-поиск по отправителю и теме
   cd /1/Входящие            Перейти в папку (абсолютный путь начинается с /)
   cd ..  /  cd ../spam      Подняться на уровень / на уровень + перейти в spam
   cd /                      Главный экран (список аккаунтов)
@@ -86,6 +95,7 @@ class App:
         self._stack: list[Screen] = []
         self._new_mail_accounts: dict[int, str] = {}  # account_id -> change_type
         self._exit_requested = False
+        self.connection_errors: dict[int, str] = {}  # account_id -> error message
         # Command history (persisted to ~/.cache/tep/history)
         from tep.line_editor import InputHistory
         from tep.config import get_cache_dir
@@ -99,20 +109,28 @@ class App:
         self._idle = IdleWatcher()
 
     def _connect_all(self):
-        """Connect to all configured accounts."""
+        """Connect to all configured accounts. Per-account errors are stored
+        in self.connection_errors and shown in the accounts screen."""
+        if not hasattr(self, "connection_errors"):
+            self.connection_errors: dict[int, str] = {}
         for acc in self.config.accounts:
             aid = acc.get("id", 0)
             if aid not in self.connections:
+                if not acc.get("password"):
+                    self.connection_errors[aid] = "пароль не указан"
+                    logger.warning("No password for account %s", acc.get("name"))
+                    continue
                 client = ImapClient()
                 err = client.connect(
                     acc["imap_server"], int(acc.get("imap_port", 993)),
                     acc["login"], acc["password"],
                 )
                 if err:
+                    self.connection_errors[aid] = err
                     logger.error("Failed to connect to %s: %s", acc.get("name"), err)
-                    writeln(red(f"Ошибка подключения к {acc.get('name', '?')}: {err}"))
                 else:
                     self.connections[aid] = client
+                    self.connection_errors.pop(aid, None)
 
     def _on_new_mail(self, account_id: int, change_type: str = "structure"):
         """Callback from IDLE watcher (runs in background thread).
@@ -193,7 +211,10 @@ class App:
         "forward": "forward ",
         "compose": "compose ",
         "grep": "grep ",
+        "search": "search ",
         "move": None,    # reader: immediate picker, list: "move " prefill
+        "mark-unread": None,   # reader: immediate, list: "mark-unread " prefill
+        "mark-important": None,  # reader: immediate, list: "mark-important " prefill
     }
 
     # Sentinel: screen wants to handle the command immediately, no : mode
@@ -267,8 +288,8 @@ class App:
                 self._handle_compose()
             return
 
-        # Grep — delegate to screen, which knows the context
-        if resolved == "grep":
+        # Grep / search — delegate to screen, which knows the context
+        if resolved in ("grep", "search"):
             result = screen.handle_command(cmd)
             self._handle_result(result)
             return
@@ -615,7 +636,8 @@ class App:
         from tep.screens.accounts import AccountsScreen
 
         self._connect_all()
-        self._push(AccountsScreen(self.config, self.connections, self.cache))
+        self._push(AccountsScreen(self.config, self.connections, self.cache,
+                                  self.connection_errors))
         self._navigate_to_start_path()
         # IDLE started after first render to not block startup
         self._idle.start(self.config.accounts, self._on_new_mail)

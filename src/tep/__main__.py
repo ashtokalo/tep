@@ -7,7 +7,13 @@ from tep import __version__
 from tep.config import Config, get_cache_dir
 
 # CLI commands that trigger non-interactive mode
-CLI_COMMANDS = {"ls", "cat", "rm", "mv", "cp", "export", "grep"}
+CLI_COMMANDS = {
+    "ls", "cat", "rm", "mv", "cp", "export", "grep", "search",
+    "mark-read", "mr",
+    "mark-unread", "mur",
+    "mark-important", "mi",
+    "mark-not-important", "mni",
+}
 
 
 def setup_logging():
@@ -116,12 +122,18 @@ def _print_help():
   tep rm /1/#12345 [...]        удалить письма по UID
   tep mv /1/#12345 /1/Архив     переместить письмо в папку
   tep cp /1/#12345 /1/Архив     скопировать письмо в папку
+  tep mr /1/#12345 [...]        пометить как прочитанные (mark-read)
+  tep mur /1/#12345 [...]       пометить как непрочитанные (mark-unread)
+  tep mi /1/#12345 [...]        пометить как важные (mark-important)
+  tep mni /1/#12345 [...]       снять отметку важного (mark-not-important)
   tep export /1/#12345 [имя]    сохранить письмо как .eml
   tep export /1/#12345/* [путь] сохранить все вложения
   tep export /1/#12345/*.pdf .  сохранить вложения по маске
-  tep grep "текст"              поиск по всем аккаунтам
-  tep grep "текст" /1           поиск в аккаунте 1 (все папки)
-  tep grep "текст" /1/Входящие  поиск в конкретной папке
+  tep search "текст"            серверный IMAP-поиск (быстро) по всем аккаунтам
+  tep search "текст" /1         серверный поиск в аккаунте 1 (все папки)
+  tep search "текст" /1/Входящие серверный поиск в конкретной папке
+  tep grep "regex"              клиентский regex-поиск по From/Subject
+  tep grep "regex" /1/Входящие  то же в конкретной папке
 
 Глобальные опции:
   -f, --format json|text    формат вывода (по умолчанию json)

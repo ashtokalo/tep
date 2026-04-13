@@ -90,12 +90,18 @@ class SmtpClient:
                       bcc_addrs: list[str] | None = None,
                       priority: bool = False,
                       read_receipt: bool = False) -> str | None:
-        """Send email and save copy to Sent folder. Returns error or None."""
+        """Send email and save copy to Sent folder. Returns error or None.
+        SMTP credentials are taken from optional smtp_login/smtp_password,
+        falling back to the main login/password (see config.get_smtp_credentials).
+        The From address is always the main login (the user's own address)."""
+        from tep.config import get_smtp_credentials
+        smtp_login, smtp_password = get_smtp_credentials(config_account)
+        from_addr = config_account.get("login", smtp_login)
         err, msg_bytes = self.connect_and_send(
             config_account["smtp_server"],
             int(config_account.get("smtp_port", 587)),
-            config_account["login"], config_account["password"],
-            config_account["login"], to_addrs, cc_addrs, subject, body,
+            smtp_login, smtp_password,
+            from_addr, to_addrs, cc_addrs, subject, body,
             attachments=attachments, bcc_addrs=bcc_addrs,
             priority=priority, read_receipt=read_receipt,
         )

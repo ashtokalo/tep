@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tep"
-version = "0.2.3"
+version = "0.2.5"
 description = "TUI email client with dialog-based interface"
 requires-python = ">=3.10"
 dependencies = [
     "html2text>=2024.2.26",
+    "cryptography>=41.0",
 ]
 
 [project.scripts]

@@ -52,9 +52,9 @@ PAGE_SIZE = 10  # items 0-9
 
 def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0):
     """Print the breadcrumb prompt line. Always direct to stdout (interactive)."""
-    path = "/".join(parts) if parts else "tep"
+    path = "/" + "/".join(parts) if parts else "/"
     if total_pages > 1:
-        path += f"/стр. {page + 1} из {total_pages}"
+        path += f"  стр. {page + 1} из {total_pages}"
     prompt = f"{bold(path)} {bold(cyan('?'))} "
     sys.stdout.write(prompt)
     sys.stdout.flush()
@@ -69,7 +69,7 @@ def render_command_prompt(parts: list[str]):
 
 def build_command_prompt(parts: list[str]) -> str:
     """Build command prompt string (with ANSI codes)."""
-    path = "/".join(parts) if parts else "tep"
+    path = "/" + "/".join(parts) if parts else "/"
     return f"{bold(path)} {bold(cyan(':'))} "
 
 
@@ -195,8 +195,10 @@ def format_folder_row(name: str, unseen: int = 0) -> str:
     return name
 
 
-def format_account_row(name: str, unseen: int = 0) -> str:
-    """Format an account row."""
+def format_account_row(name: str, unseen: int = 0, error: str | None = None) -> str:
+    """Format an account row. Connection error is shown in red parens."""
+    if error:
+        return f"{name} ({red(error)})"
     if unseen > 0:
         return f"{name} - {yellow(str(unseen) + ' новых')}"
     return name

@@ -118,8 +118,7 @@ class ReaderScreen(Screen):
         self._lines = lines
 
     def get_breadcrumb(self) -> list[str]:
-        subject = self._parsed.subject if self._parsed else self.msg_info.subject
-        return [self._account_name, self.folder_name, subject]
+        return [self._account_name, self.folder_name, f"#{self.msg_info.uid}"]
 
     @staticmethod
     def _screen_lines(text: str, width: int) -> int:
@@ -197,6 +196,10 @@ class ReaderScreen(Screen):
         Empty string means 'handle immediately, no : mode'."""
         if cmd == "move":
             return ""  # immediate — open folder picker directly
+        if cmd == "mark-unread":
+            return ""  # immediate — toggle current message to unread
+        if cmd == "mark-important":
+            return ""  # immediate — flag current message as important
         if cmd == "export":
             from tep.utils import message_eml_filename
             subject = self._parsed.subject if self._parsed else "message"
@@ -222,6 +225,10 @@ class ReaderScreen(Screen):
             "mv": "move", "переместить": "move",
             "cp": "copy", "копировать": "copy", "скопировать": "copy",
             "написать": "compose", "new": "compose",
+            "mr": "mark-read", "прочитано": "mark-read",
+            "mur": "mark-unread", "непрочитано": "mark-unread",
+            "mi": "mark-important", "важное": "mark-important",
+            "mni": "mark-not-important", "неважное": "mark-not-important",
         }
         resolved = alias_map.get(resolved, resolved)
 
@@ -241,6 +248,40 @@ class ReaderScreen(Screen):
             return self._handle_save(args)
         if resolved == "compose":
             return self._handle_compose()
+        if resolved in ("mark-read", "mark-unread"):
+            return self._handle_set_seen(seen=(resolved == "mark-read"))
+        if resolved in ("mark-important", "mark-not-important"):
+            return self._handle_set_flagged(flagged=(resolved == "mark-important"))
+        return ScreenResult.none()
+
+    def _handle_set_seen(self, seen: bool) -> ScreenResult:
+        """Mark current message as read/unread."""
+        client = self.connections.get(self.account_id)
+        if not client:
+            return ScreenResult.none()
+        if seen:
+            client.mark_seen(self.msg_info.uid)
+        else:
+            client.mark_unseen(self.msg_info.uid)
+        self.msg_info.unread = not seen
+        verb = "прочитано" if seen else "непрочитано"
+        writeln(f"Помечено как {verb}.")
+        self.modified = True
+        return ScreenResult.none()
+
+    def _handle_set_flagged(self, flagged: bool) -> ScreenResult:
+        """Mark current message as important / not important."""
+        client = self.connections.get(self.account_id)
+        if not client:
+            return ScreenResult.none()
+        if flagged:
+            client.mark_flagged(self.msg_info.uid)
+        else:
+            client.mark_unflagged(self.msg_info.uid)
+        self.msg_info.flagged = flagged
+        verb = "важное" if flagged else "неважное"
+        writeln(f"Помечено как {verb}.")
+        self.modified = True
         return ScreenResult.none()
 
     def _handle_delete(self) -> ScreenResult:
@@ -269,7 +310,8 @@ class ReaderScreen(Screen):
             return ScreenResult.none()
         from tep.services.compose import build_forward
         r = build_forward(self._parsed)
-        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"])
+        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"],
+                                       attachments=r.get("attachments"))
 
     def _handle_compose(self) -> ScreenResult:
         return self._compose_and_send("", "", "", "\n")
@@ -364,14 +406,17 @@ class ReaderScreen(Screen):
             copy_only=copy_only,
         ))
 
-    def _compose_and_send(self, to: str, cc: str, subject: str, body: str) -> ScreenResult:
+    def _compose_and_send(self, to: str, cc: str, subject: str, body: str,
+                          attachments: list[tuple[str, bytes]] | None = None,
+                          ) -> ScreenResult:
         """Interactive compose with header input + editor + preview menu."""
         from tep.services.compose import compose_interactive, send_message
         acc = self.config.get_account(self.account_id)
         if not acc:
             return ScreenResult.none()
 
-        result = compose_interactive(self.config, to, cc, subject, body)
+        result = compose_interactive(self.config, to, cc, subject, body,
+                                     attachments=attachments)
         if not result:
             return ScreenResult.none()
 
@@ -456,7 +501,7 @@ class ReaderScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  h-помощь"
+        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  u-непрочитано  i-важное  h-помощь"
 
 
 class _MovePicker(Screen):

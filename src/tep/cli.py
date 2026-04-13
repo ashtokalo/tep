@@ -34,7 +34,7 @@ from tep.mime_handler import parse_message
 def run_cli(args: list[str], config: Config, fmt: str = "text"):
     """Entry point for CLI mode."""
     if not args:
-        _error("Использование: tep ls|cat|rm|mv|export|grep [путь] [опции]")
+        _error("Использование: tep ls|cat|rm|mv|cp|export|search|grep [путь] [опции]")
         return 1
 
     cmd = args[0]
@@ -81,6 +81,16 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
             return _cmd_export(config, connections, positional)
         elif cmd == "grep":
             return _cmd_grep(config, connections, positional, page, page_size, output, preview)
+        elif cmd == "search":
+            return _cmd_search(config, connections, positional, page, page_size, output, preview)
+        elif cmd in ("mark-read", "mr"):
+            return _cmd_mark_seen(config, connections, positional, output, seen=True)
+        elif cmd in ("mark-unread", "mur"):
+            return _cmd_mark_seen(config, connections, positional, output, seen=False)
+        elif cmd in ("mark-important", "mi"):
+            return _cmd_mark_flagged(config, connections, positional, output, flagged=True)
+        elif cmd in ("mark-not-important", "mni"):
+            return _cmd_mark_flagged(config, connections, positional, output, flagged=False)
         else:
             _error(f"Неизвестная команда: {cmd}")
             return 1
@@ -560,6 +570,83 @@ def _cmd_rm(config, connections, positional, output):
     return 1 if errors and not deleted else 0
 
 
+def _cmd_mark_seen(config, connections, positional, output, seen: bool):
+    """Mark messages as read/unread: tep mr/mur /ACC/#UID [...]"""
+    cmd_name = "mr" if seen else "mur"
+    if not positional:
+        _error(f"Использование: tep {cmd_name} /аккаунт/#UID [...]")
+        return 1
+
+    # Group UIDs by (account_id, folder_raw) for batch operations
+    by_target: dict[tuple, list[str]] = {}
+    errors = 0
+    for path in positional:
+        resolved = _resolve_uid_path(config, connections, path)
+        if not resolved:
+            errors += 1
+            continue
+        account_id, folder_raw, uid = resolved
+        by_target.setdefault((account_id, folder_raw), []).append(uid)
+
+    changed = 0
+    for (account_id, folder_raw), uids in by_target.items():
+        client = connections.get(account_id)
+        if not client:
+            _error(f"Нет подключения к аккаунту {account_id}")
+            errors += len(uids)
+            continue
+        n, e = client.set_seen_batch(folder_raw, uids, seen)
+        changed += n
+        errors += e
+
+    if output == "json":
+        key = "marked_read" if seen else "marked_unread"
+        print(json.dumps({key: changed, "errors": errors}, ensure_ascii=False))
+    else:
+        verb = "прочитанными" if seen else "непрочитанными"
+        suffix = f", ошибок: {errors}" if errors else ""
+        print(f"Помечено {verb}: {changed}{suffix}")
+    return 1 if errors and not changed else 0
+
+
+def _cmd_mark_flagged(config, connections, positional, output, flagged: bool):
+    """Mark messages as important/not important: tep mi/mni /ACC/#UID [...]"""
+    cmd_name = "mi" if flagged else "mni"
+    if not positional:
+        _error(f"Использование: tep {cmd_name} /аккаунт/#UID [...]")
+        return 1
+
+    by_target: dict[tuple, list[str]] = {}
+    errors = 0
+    for path in positional:
+        resolved = _resolve_uid_path(config, connections, path)
+        if not resolved:
+            errors += 1
+            continue
+        account_id, folder_raw, uid = resolved
+        by_target.setdefault((account_id, folder_raw), []).append(uid)
+
+    changed = 0
+    for (account_id, folder_raw), uids in by_target.items():
+        client = connections.get(account_id)
+        if not client:
+            _error(f"Нет подключения к аккаунту {account_id}")
+            errors += len(uids)
+            continue
+        n, e = client.set_flagged_batch(folder_raw, uids, flagged)
+        changed += n
+        errors += e
+
+    if output == "json":
+        key = "marked_important" if flagged else "marked_not_important"
+        print(json.dumps({key: changed, "errors": errors}, ensure_ascii=False))
+    else:
+        verb = "важными" if flagged else "неважными"
+        suffix = f", ошибок: {errors}" if errors else ""
+        print(f"Помечено {verb}: {changed}{suffix}")
+    return 1 if errors and not changed else 0
+
+
 def _cmd_mv(config, connections, positional, output):
     """Move messages: tep mv ACC/UID ACC/FOLDER [ACC/UID ACC/FOLDER ...]"""
     if len(positional) < 2:
@@ -779,13 +866,26 @@ def _cmd_export(config, connections, positional):
 
 
 def _cmd_grep(config, connections, positional, page, page_size, output, preview):
-    """Search messages: tep grep "query" [/account/folder]"""
+    """Client-side regex search: tep grep "regex" [/account/folder]"""
+    return _run_search(config, connections, positional, page, page_size, output,
+                       imap_only=False, cmd_name="grep")
+
+
+def _cmd_search(config, connections, positional, page, page_size, output, preview):
+    """Server-side IMAP TEXT search: tep search "text" [/account/folder]"""
+    return _run_search(config, connections, positional, page, page_size, output,
+                       imap_only=True, cmd_name="search")
+
+
+def _run_search(config, connections, positional, page, page_size, output,
+                imap_only: bool, cmd_name: str):
+    """Shared implementation for grep (regex) and search (IMAP TEXT)."""
     if not positional:
-        _error('Использование: tep grep "текст" [/аккаунт[/папка]]')
+        _error(f'Использование: tep {cmd_name} "текст" [/аккаунт[/папка]]')
         return 1
 
     import hashlib
-    import re
+    import re as _re
 
     query = positional[0]
     scope = positional[1] if len(positional) > 1 else None
@@ -827,8 +927,8 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
                 for f in client.get_folders():
                     targets.append((aid, f.raw_name, aname))
 
-    # Cache key based on query + scope
-    cache_key = hashlib.md5(f"{query}:{scope}".encode()).hexdigest()
+    # Cache key based on query + scope + mode
+    cache_key = hashlib.md5(f"{cmd_name}:{query}:{scope}".encode()).hexdigest()
     cache_file = _get_grep_cache_path(cache_key)
 
     # Page 1 or no --page = fresh search; other pages use cache
@@ -840,11 +940,12 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
             pass
 
     if results is None:
-        # Perform search
-        try:
-            pattern = re.compile(query, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
+        pattern = None
+        if not imap_only:
+            try:
+                pattern = _re.compile(query, _re.IGNORECASE)
+            except _re.error:
+                pattern = _re.compile(_re.escape(query), _re.IGNORECASE)
 
         results = []
         for account_id, folder_raw, aname in targets:
@@ -852,30 +953,34 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
             if not client:
                 continue
 
-            uids = client.search_messages(folder_raw, query)
+            if imap_only:
+                uids = client.search_text(folder_raw, query)
+            else:
+                uids = client.search_messages(folder_raw, query)
             if not uids:
                 continue
 
-            # Fetch headers in batches, filter client-side
             batch_size = 50
             for i in range(0, len(uids), batch_size):
                 batch = uids[i:i + batch_size]
                 msgs = client.fetch_headers(folder_raw, batch)
                 for m in msgs:
-                    haystack = f"{m.sender} {m.subject}"
-                    if pattern.search(haystack):
-                        item = {
-                            "uid": m.uid,
-                            "account_id": account_id,
-                            "account_name": aname,
-                            "folder": folder_raw,
-                            "sender": m.sender,
-                            "subject": m.subject,
-                            "date": m.date,
-                            "unread": m.unread,
-                            "flagged": m.flagged,
-                        }
-                        results.append(item)
+                    if pattern is not None:
+                        haystack = f"{m.sender} {m.subject}"
+                        if not pattern.search(haystack):
+                            continue
+                    item = {
+                        "uid": m.uid,
+                        "account_id": account_id,
+                        "account_name": aname,
+                        "folder": folder_raw,
+                        "sender": m.sender,
+                        "subject": m.subject,
+                        "date": m.date,
+                        "unread": m.unread,
+                        "flagged": m.flagged,
+                    }
+                    results.append(item)
 
         # Save cache
         try:
@@ -908,12 +1013,12 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
                 "flagged": r["flagged"],
             }
             items.append(item)
-        print(json.dumps({"query": query, "results": items, "total": total,
-                          "page": page, "total_pages": total_pages},
+        print(json.dumps({"query": query, "mode": cmd_name, "results": items,
+                          "total": total, "page": page, "total_pages": total_pages},
                          ensure_ascii=False, indent=2))
     else:
         from tep.utils import format_date_list, sanitize
-        print(f'Поиск "{query}": найдено {total} (стр. {page} из {total_pages})')
+        print(f'{cmd_name} "{query}": найдено {total} (стр. {page} из {total_pages})')
         for r in page_results:
             client = connections.get(r["account_id"])
             path = _message_path(config, client, r["account_id"], r["folder"], r["uid"])

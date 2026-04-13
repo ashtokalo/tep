@@ -54,8 +54,13 @@ class FoldersScreen(Screen):
         self.connections[self.account_id] = client
         return client
 
+    _COUNTS_TTL = 300  # seconds; refresh unseen/total at most every 5 minutes
+
     def _load_folders(self):
-        """Load folders: from cache instantly, from IMAP only if cache is empty."""
+        """Load folders. Structure comes from cache instantly; unseen counts
+        are refreshed from IMAP only if older than _COUNTS_TTL."""
+        import time as _time
+
         cached = self.cache.get_folders(self.account_id)
         if cached:
             self._folders = [
@@ -67,10 +72,23 @@ class FoldersScreen(Screen):
                 )
                 for f in cached
             ]
+            updated_at = max((f.get("counts_updated_at", 0) for f in cached),
+                             default=0)
+            age = _time.time() - updated_at
+            if age > self._COUNTS_TTL:
+                client = self._ensure_connected()
+                if client:
+                    render_status("Обновление счётчиков...")
+                    client.refresh_folder_counts(self._folders)
+                    self.cache.set_folders(self.account_id, [
+                        {"name": f.name, "raw_name": f.raw_name,
+                         "unseen": f.unseen, "total": f.total}
+                        for f in self._folders
+                    ])
             self._loaded = True
             return
 
-        # No cache — must load from IMAP
+        # No cache — full load from IMAP
         render_status("Загрузка папок...")
         client = self._ensure_connected()
         if client:
@@ -127,18 +145,21 @@ class FoldersScreen(Screen):
         cmd = parts[0].lower() if parts else ""
         args = parts[1].strip() if len(parts) > 1 else ""
 
-        alias_map = {"search": "grep", "поиск": "grep", "find": "grep"}
+        alias_map = {
+            "поиск-regex": "grep",
+            "найти": "search", "find": "search", "поиск": "search",
+        }
         cmd = alias_map.get(cmd, cmd)
 
-        if cmd == "grep" and args:
+        if cmd in ("grep", "search") and args:
             # Search across all folders in this account
             from tep.screens.messages import SearchResultsScreen
             return ScreenResult.push(SearchResultsScreen(
                 self.config, self.connections,
                 self.account_id, None, self._account_name,
-                args,
+                args, imap_only=(cmd == "search"),
             ))
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  g-поиск  h-помощь"
+        return "q-назад  j/k-листать  s-поиск  g-regex  h-помощь"

@@ -61,65 +61,83 @@ class MessagesScreen(Screen):
             self._all_uids = []
         self.total_pages = max(1, math.ceil(len(self._all_uids) / PAGE_SIZE))
 
-    _PAGE_TTL = 60  # seconds before page cache is considered stale
-
     def _load_page(self):
-        """Fetch headers only for current page (with SQLite cache)."""
-        stale = (time.monotonic() - self._page_loaded_at) > self._PAGE_TTL
-        if self._cached_page == self.page and not stale:
+        """Show current page using per-UID SQLite cache; only fetch from IMAP
+        the headers that aren't cached yet."""
+        if self._cached_page == self.page and self._page_messages:
             return
-        render_status("Загрузка...")
         start = self.page * PAGE_SIZE
-        page_uids = self._all_uids[start : start + PAGE_SIZE]
+        page_uids_b = self._all_uids[start : start + PAGE_SIZE]
+        page_uids = [u.decode() if isinstance(u, bytes) else u
+                     for u in page_uids_b]
+
+        # Step 1: fill from cache
+        cached_by_uid = {}
+        if self.cache:
+            cached_by_uid = self.cache.get_messages_by_uids(
+                self.account_id, self.folder_raw, page_uids)
+
+        # Step 2: figure out which UIDs are missing
+        missing_uids_b = [u for u, s in zip(page_uids_b, page_uids)
+                          if s not in cached_by_uid]
 
         client = self._get_client()
-        if client and page_uids:
-            self._page_messages = client.fetch_headers(self.folder_raw, page_uids)
-            # Fetch extra info (attachments flag + optional preview)
-            if self._page_messages:
-                extra = client.fetch_extra_info(
-                    self.folder_raw, page_uids,
-                    with_preview=self.config.message_list_preview,
-                )
-                for msg in self._page_messages:
-                    info = extra.get(msg.uid, {})
-                    msg.has_attachments = info.get("has_attachments", False)
-                    msg.preview = info.get("preview", "")
-                    if info.get("high_priority"):
-                        msg.flagged = True
-            # Save to SQLite cache
-            if self.cache and self._page_messages:
+        fetched_by_uid: dict[str, MessageInfo] = {}
+        if client and missing_uids_b:
+            render_status("Загрузка...")
+            fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
+            extra = client.fetch_extra_info(
+                self.folder_raw, missing_uids_b,
+                with_preview=self.config.message_list_preview,
+            )
+            for msg in fetched:
+                info = extra.get(msg.uid, {})
+                msg.has_attachments = info.get("has_attachments", False)
+                msg.preview = info.get("preview", "")
+                if info.get("high_priority"):
+                    msg.flagged = True
+                fetched_by_uid[msg.uid] = msg
+            # Persist fetched ones to cache (upsert; doesn't touch other pages)
+            if self.cache and fetched:
                 self.cache.set_messages(self.account_id, self.folder_raw, [
                     {"uid": m.uid, "sender": m.sender, "subject": m.subject,
                      "date": m.date, "unread": m.unread,
                      "flagged": m.flagged, "has_attachments": m.has_attachments,
                      "size": m.size, "preview": m.preview}
-                    for m in self._page_messages
+                    for m in fetched
                 ])
-        elif self.cache:
-            # IMAP unavailable — try SQLite cache
-            cached = self.cache.get_messages(self.account_id, self.folder_raw)
-            uid_set = {u.decode() if isinstance(u, bytes) else u for u in page_uids}
-            self._page_messages = [
-                MessageInfo(m["uid"], m["sender"], m["subject"],
-                            m["date"], m["unread"], m.get("flagged", False),
-                            m.get("has_attachments", False),
-                            m["size"], preview=m.get("preview", ""))
-                for m in cached if m["uid"] in uid_set
-            ]
-        else:
-            self._page_messages = []
 
+        # Step 3: assemble in page_uids order, mixing cache + fresh
+        result: list[MessageInfo] = []
+        for uid_str in page_uids:
+            if uid_str in fetched_by_uid:
+                result.append(fetched_by_uid[uid_str])
+            elif uid_str in cached_by_uid:
+                m = cached_by_uid[uid_str]
+                result.append(MessageInfo(
+                    m["uid"], m["sender"], m["subject"], m["date"],
+                    m["unread"], m.get("flagged", False),
+                    m.get("has_attachments", False),
+                    m["size"], preview=m.get("preview", ""),
+                ))
+        self._page_messages = result
         self._cached_page = self.page
         self._page_loaded_at = time.monotonic()
 
     def invalidate(self):
-        """Invalidate page cache — next render re-fetches headers from IMAP."""
+        """Invalidate page cache (e.g. on flag change). Next render refetches
+        the current page from IMAP, bypassing the per-UID SQLite cache."""
         self._cached_page = -1
         self._page_loaded_at = 0
+        # Drop cached rows for the visible page so flags get refreshed
+        if self.cache and self._all_uids:
+            start = self.page * PAGE_SIZE
+            page_uids = [u.decode() if isinstance(u, bytes) else u
+                         for u in self._all_uids[start:start + PAGE_SIZE]]
+            self.cache.delete_messages(self.account_id, self.folder_raw, page_uids)
 
     def invalidate_full(self):
-        """Full reset — reload UIDs and headers."""
+        """Full reset — reload UIDs and headers (e.g. structural change)."""
         self._all_uids = []
         self._cached_page = -1
         self._page_messages = []
@@ -163,12 +181,17 @@ class MessagesScreen(Screen):
             "del": "delete", "удалить": "delete",
             "mv": "move", "переместить": "move",
             "cp": "copy", "копировать": "copy", "скопировать": "copy",
-            "search": "grep", "поиск": "grep", "find": "grep",
+            "поиск-regex": "grep",
+            "найти": "search", "find": "search", "поиск": "search",
             "ответить": "reply",
             "всем": "reply-all",
             "переслать": "forward",
             "написать": "compose", "new": "compose",
             "save": "export", "сохранить": "export",
+            "mr": "mark-read", "прочитано": "mark-read",
+            "mur": "mark-unread", "непрочитано": "mark-unread",
+            "mi": "mark-important", "важное": "mark-important",
+            "mni": "mark-not-important", "неважное": "mark-not-important",
         }
         cmd = alias_map.get(cmd, cmd)
 
@@ -180,12 +203,79 @@ class MessagesScreen(Screen):
             return self._handle_bulk_copy(args)
         if cmd == "grep" and args:
             return self._handle_grep(args)
+        if cmd == "search" and args:
+            return self._handle_search(args)
         if cmd in ("reply", "reply-all", "forward") and args:
             return self._handle_reply_from_list(cmd, args)
         if cmd == "compose" and args:
             return self._handle_compose_from_draft(args)
         if cmd == "export" and args:
             return self._handle_bulk_export(args)
+        if cmd in ("mark-read", "mark-unread") and args:
+            return self._handle_bulk_set_seen(args, seen=(cmd == "mark-read"))
+        if cmd in ("mark-important", "mark-not-important") and args:
+            return self._handle_bulk_set_flagged(args, flagged=(cmd == "mark-important"))
+        return ScreenResult.none()
+
+    def _handle_bulk_set_seen(self, indices_str: str, seen: bool) -> ScreenResult:
+        """Mark selected on-page messages as read/unread."""
+        raw = indices_str.replace(",", " ")
+        try:
+            indices = sorted(set(int(x) for x in raw.split() if x))
+        except ValueError:
+            cmd = "mark-read" if seen else "mark-unread"
+            writeln(red(f"Укажите номера писем, например: {cmd} 1 3 5"))
+            return ScreenResult.none()
+
+        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
+        if not valid:
+            writeln(red("Нет писем с такими номерами"))
+            return ScreenResult.none()
+
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        uids = [self._page_messages[i].uid for i in valid]
+        changed, _ = client.set_seen_batch(self.folder_raw, uids, seen)
+
+        # Update local state so list re-renders correctly without re-fetch
+        for i in valid:
+            self._page_messages[i].unread = not seen
+        # SQLite cache will be refreshed on next page fetch (TTL/IDLE)
+        verb = "прочитано" if seen else "непрочитано"
+        writeln(f"Помечено как {verb}: {changed}")
+        self.invalidate()
+        return ScreenResult.none()
+
+    def _handle_bulk_set_flagged(self, indices_str: str, flagged: bool) -> ScreenResult:
+        """Mark selected on-page messages as important (\\Flagged) or not."""
+        raw = indices_str.replace(",", " ")
+        try:
+            indices = sorted(set(int(x) for x in raw.split() if x))
+        except ValueError:
+            cmd = "mark-important" if flagged else "mark-not-important"
+            writeln(red(f"Укажите номера писем, например: {cmd} 1 3 5"))
+            return ScreenResult.none()
+
+        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
+        if not valid:
+            writeln(red("Нет писем с такими номерами"))
+            return ScreenResult.none()
+
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        uids = [self._page_messages[i].uid for i in valid]
+        changed, _ = client.set_flagged_batch(self.folder_raw, uids, flagged)
+
+        for i in valid:
+            self._page_messages[i].flagged = flagged
+
+        verb = "важное" if flagged else "неважное"
+        writeln(f"Помечено как {verb}: {changed}")
+        self.invalidate()
         return ScreenResult.none()
 
     def _handle_bulk_export(self, args: str) -> ScreenResult:
@@ -403,10 +493,11 @@ class MessagesScreen(Screen):
                 writeln("Отправлено!")
             return ScreenResult.none()
 
-        # Interactive compose with menu
+        # Interactive compose with menu — for forward, carry over attachments
         result = compose_interactive(
             self.config,
             to=r["to"], cc=r["cc"], subject=r["subject"], body=r["body"],
+            attachments=r.get("attachments"),
         )
         if not result:
             return ScreenResult.none()
@@ -535,11 +626,19 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def _handle_grep(self, query: str) -> ScreenResult:
-        """Search messages in current folder."""
+        """Client-side regex search in current folder."""
         return ScreenResult.push(SearchResultsScreen(
             self.config, self.connections,
             self.account_id, self.folder_raw, self.folder_name,
-            query,
+            query, imap_only=False,
+        ))
+
+    def _handle_search(self, query: str) -> ScreenResult:
+        """Server-side IMAP TEXT search in current folder (fast)."""
+        return ScreenResult.push(SearchResultsScreen(
+            self.config, self.connections,
+            self.account_id, self.folder_raw, self.folder_name,
+            query, imap_only=True,
         ))
 
     def _handle_bulk_delete(self, indices_str: str) -> ScreenResult:
@@ -601,7 +700,7 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  b/e-начало/конец  r-ответить  x-экспорт  g-поиск  h-помощь"
+        return "q-назад  j/k-листать  b/e-начало/конец  r-ответить  u-непроч  i-важно  x-экспорт  s-поиск  g-regex  h-помощь"
 
 
 class NewMessagesScreen(Screen):
@@ -689,13 +788,21 @@ class SearchResultsScreen(Screen):
 
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, folder_raw: str | None, context_name: str,
-                 query: str):
+                 query: str, imap_only: bool = False,
+                 parent_messages: list[tuple] | None = None,
+                 nesting_level: int = 0):
+        """parent_messages: optional list of (MessageInfo, folder_raw) to narrow
+        search to a specific subset (used for nested search-in-search).
+        nesting_level: depth of nested searches (0 = top-level)."""
         self.config = config
         self.connections = connections
         self.account_id = account_id
         self.folder_raw = folder_raw  # None = search all folders
         self.context_name = context_name
         self.query = query
+        self.imap_only = imap_only  # True: pure IMAP TEXT search; False: IMAP+regex
+        self.parent_messages = parent_messages
+        self.nesting_level = nesting_level
         self.page = 0
         self.total_pages = 0
         self._results: list[MessageInfo] = []
@@ -713,7 +820,11 @@ class SearchResultsScreen(Screen):
         return None
 
     def get_breadcrumb(self) -> list[str]:
-        return [self._account_name, f'поиск: {self.query}']
+        label = "search" if self.imap_only else "grep"
+        crumb = f'{label}: {self.query}'
+        if self.parent_messages is not None:
+            crumb += f' (из {len(self.parent_messages)})'
+        return [self._account_name, crumb]
 
     def _search(self):
         from tep.input import check_cancel
@@ -728,49 +839,96 @@ class SearchResultsScreen(Screen):
         self._result_folders = []
         cancelled = False
 
-        if self.folder_raw:
-            folders_to_search = [(self.folder_raw, self.context_name)]
+        # Compile regex pattern up-front for grep mode
+        pattern = None
+        if not self.imap_only:
+            try:
+                pattern = re.compile(self.query, re.IGNORECASE)
+            except re.error:
+                pattern = re.compile(re.escape(self.query), re.IGNORECASE)
+
+        # Mode A: nested search — narrow within parent's results
+        if self.parent_messages is not None:
+            self._search_within_parent(client, pattern, check_cancel)
         else:
-            folders = client.get_folders()
-            folders_to_search = [(f.raw_name, f.name) for f in folders]
+            # Mode B: top-level search across folders
+            if self.folder_raw:
+                folders_to_search = [(self.folder_raw, self.context_name)]
+            else:
+                folders = client.get_folders()
+                folders_to_search = [(f.raw_name, f.name) for f in folders]
 
-        try:
-            pattern = re.compile(self.query, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(self.query), re.IGNORECASE)
-
-        for folder_raw, folder_name in folders_to_search:
-            if check_cancel():
-                cancelled = True
-                break
-
-            found = len(self._results)
-            render_status(f'Поиск в {folder_name}... (найдено: {found}, Esc/q — отмена)')
-            uids = client.search_messages(folder_raw, self.query)
-            if not uids:
-                continue
-
-            batch_size = 50
-            for i in range(0, len(uids), batch_size):
+            for folder_raw, folder_name in folders_to_search:
                 if check_cancel():
                     cancelled = True
                     break
 
-                batch = uids[i:i + batch_size]
-                msgs = client.fetch_headers(folder_raw, batch)
-                for msg in msgs:
-                    haystack = f"{msg.sender} {msg.subject}"
-                    if not pattern.search(haystack):
-                        continue
-                    self._results.append(msg)
-                    self._result_folders.append(folder_raw)
+                found = len(self._results)
+                render_status(f'Поиск в {folder_name}... (найдено: {found}, Esc/q — отмена)')
+                if self.imap_only:
+                    uids = client.search_text(folder_raw, self.query)
+                else:
+                    uids = client.search_messages(folder_raw, self.query)
+                if not uids:
+                    continue
 
-            if cancelled:
-                break
+                batch_size = 50
+                for i in range(0, len(uids), batch_size):
+                    if check_cancel():
+                        cancelled = True
+                        break
+
+                    batch = uids[i:i + batch_size]
+                    msgs = client.fetch_headers(folder_raw, batch)
+                    for msg in msgs:
+                        if self.imap_only:
+                            self._results.append(msg)
+                            self._result_folders.append(folder_raw)
+                        else:
+                            haystack = f"{msg.sender} {msg.subject}"
+                            if not pattern.search(haystack):
+                                continue
+                            self._results.append(msg)
+                            self._result_folders.append(folder_raw)
+
+                if cancelled:
+                    break
 
         self.total_pages = max(1, math.ceil(len(self._results) / PAGE_SIZE))
         self._loaded = True
         self._cancelled = cancelled
+
+    def _search_within_parent(self, client, pattern, check_cancel):
+        """Filter parent_messages: regex (grep) is local; IMAP search uses
+        UID-constrained 'UID SEARCH UID <set> TEXT ...' to stay server-side."""
+        if self.imap_only:
+            # Group parent UIDs by folder, then IMAP-filter each group
+            by_folder: dict[str, list] = {}
+            for msg, folder_raw in self.parent_messages:
+                by_folder.setdefault(folder_raw, []).append(msg)
+
+            for folder_raw, msgs in by_folder.items():
+                if check_cancel():
+                    break
+                render_status(f'Поиск в {folder_raw}... (Esc/q — отмена)')
+                constraint = [m.uid.encode() if isinstance(m.uid, str) else m.uid
+                              for m in msgs]
+                matched_uids = client.search_text(folder_raw, self.query,
+                                                  constraint_uids=constraint)
+                # Preserve MessageInfo objects we already have (no re-fetch)
+                matched_set = {u.decode() if isinstance(u, bytes) else u
+                               for u in matched_uids}
+                for m in msgs:
+                    if m.uid in matched_set:
+                        self._results.append(m)
+                        self._result_folders.append(folder_raw)
+        else:
+            # grep — pure local regex on already-fetched headers
+            for msg, folder_raw in self.parent_messages:
+                haystack = f"{msg.sender} {msg.subject}"
+                if pattern.search(haystack):
+                    self._results.append(msg)
+                    self._result_folders.append(folder_raw)
 
     def render(self):
         if not self._loaded:
@@ -830,11 +988,16 @@ class SearchResultsScreen(Screen):
         args = parts[1].strip() if len(parts) > 1 else ""
 
         alias_map = {
-            "search": "grep", "поиск": "grep", "find": "grep",
+            "поиск-regex": "grep",
+            "найти": "search", "find": "search", "поиск": "search",
             "del": "delete", "удалить": "delete",
             "mv": "move", "переместить": "move",
             "cp": "copy", "копировать": "copy", "скопировать": "copy",
             "save": "export", "сохранить": "export",
+            "mr": "mark-read", "прочитано": "mark-read",
+            "mur": "mark-unread", "непрочитано": "mark-unread",
+            "mi": "mark-important", "важное": "mark-important",
+            "mni": "mark-not-important", "неважное": "mark-not-important",
         }
         cmd = alias_map.get(cmd, cmd)
 
@@ -846,12 +1009,20 @@ class SearchResultsScreen(Screen):
             return self._handle_copy(args)
         if cmd == "export" and args:
             return self._handle_export(args)
-        if cmd == "grep" and args:
-            # New search replaces current
-            return ScreenResult.replace(SearchResultsScreen(
+        if cmd in ("mark-read", "mark-unread") and args:
+            return self._handle_set_seen(args, seen=(cmd == "mark-read"))
+        if cmd in ("mark-important", "mark-not-important") and args:
+            return self._handle_set_flagged(args, flagged=(cmd == "mark-important"))
+        if cmd in ("grep", "search") and args:
+            # Nested search: narrow within current results.
+            # Pop returns to the previous search level.
+            parent_pairs = list(zip(self._results, self._result_folders))
+            return ScreenResult.push(SearchResultsScreen(
                 self.config, self.connections,
                 self.account_id, self.folder_raw, self.context_name,
-                args,
+                args, imap_only=(cmd == "search"),
+                parent_messages=parent_pairs,
+                nesting_level=self.nesting_level + 1,
             ))
         return ScreenResult.none()
 
@@ -1018,6 +1189,89 @@ class SearchResultsScreen(Screen):
             self.page = self.total_pages - 1
         return ScreenResult.none()
 
+    def _handle_set_seen(self, args: str, seen: bool) -> ScreenResult:
+        """Mark selected search-result messages as read/unread.
+        Source folders may differ; we group UIDs by folder and call set_seen_batch."""
+        start = self.page * PAGE_SIZE
+        page_items = self._results[start:start + PAGE_SIZE]
+
+        raw = args.replace(",", " ")
+        try:
+            indices = sorted(set(int(x) for x in raw.split() if x))
+        except ValueError:
+            cmd = "mark-read" if seen else "mark-unread"
+            writeln(red(f"Укажите номера писем, например: {cmd} 1 3"))
+            return ScreenResult.none()
+
+        valid = [i for i in indices if 0 <= i < len(page_items)]
+        if not valid:
+            writeln(red("Нет писем с такими номерами"))
+            return ScreenResult.none()
+
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        # Group UIDs by source folder
+        by_folder: dict[str, list] = {}
+        for i in valid:
+            src = self._result_folders[start + i]
+            by_folder.setdefault(src, []).append((i, page_items[i].uid))
+
+        total = 0
+        for src, items in by_folder.items():
+            uids = [uid for _, uid in items]
+            n, _ = client.set_seen_batch(src, uids, seen)
+            total += n
+
+        # Update local state
+        for i in valid:
+            page_items[i].unread = not seen
+
+        verb = "прочитано" if seen else "непрочитано"
+        writeln(f"Помечено как {verb}: {total}")
+        return ScreenResult.none()
+
+    def _handle_set_flagged(self, args: str, flagged: bool) -> ScreenResult:
+        """Mark selected search-result messages as important / not important."""
+        start = self.page * PAGE_SIZE
+        page_items = self._results[start:start + PAGE_SIZE]
+
+        raw = args.replace(",", " ")
+        try:
+            indices = sorted(set(int(x) for x in raw.split() if x))
+        except ValueError:
+            cmd = "mark-important" if flagged else "mark-not-important"
+            writeln(red(f"Укажите номера писем, например: {cmd} 1 3"))
+            return ScreenResult.none()
+
+        valid = [i for i in indices if 0 <= i < len(page_items)]
+        if not valid:
+            writeln(red("Нет писем с такими номерами"))
+            return ScreenResult.none()
+
+        client = self._get_client()
+        if not client:
+            return ScreenResult.none()
+
+        by_folder: dict[str, list] = {}
+        for i in valid:
+            src = self._result_folders[start + i]
+            by_folder.setdefault(src, []).append((i, page_items[i].uid))
+
+        total = 0
+        for src, items in by_folder.items():
+            uids = [uid for _, uid in items]
+            n, _ = client.set_flagged_batch(src, uids, flagged)
+            total += n
+
+        for i in valid:
+            page_items[i].flagged = flagged
+
+        verb = "важное" if flagged else "неважное"
+        writeln(f"Помечено как {verb}: {total}")
+        return ScreenResult.none()
+
     def _handle_export(self, args: str) -> ScreenResult:
         """Export search-result messages to .eml files.
         'export 0 1' → save into config.downloads_dir.
@@ -1081,7 +1335,7 @@ class SearchResultsScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  d-удалить  m-переместить  x-экспорт  g-новый поиск  h-помощь"
+        return "q-назад  j/k-листать  d-удалить  m-переместить  u-непроч  i-важно  x-экспорт  s-новый поиск  g-regex  h-помощь"
 
 
 class _SearchMovePicker(Screen):

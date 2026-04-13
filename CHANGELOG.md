@@ -2,6 +2,133 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.5] - 2026-04-13
+
+### Message flag commands
+- New commands `mark-read` / `mark-unread` (alias `mr`/`mur`,
+  rus. `прочитано`/`непрочитано`) — toggle `\Seen` IMAP flag for one or
+  many messages
+- New commands `mark-important` / `mark-not-important` (alias `mi`/`mni`,
+  rus. `важное`/`неважное`) — toggle `\Flagged` IMAP flag
+- Quick keys: `u` (mark-unread), `i` (mark-important)
+  - In list/search screens: prefill `:mark-unread `/`:mark-important `
+  - In reader: immediate toggle on current message
+- All four commands available in CLI:
+  `tep mr /1/#123`, `tep mi /1/#456 /1/#789`, etc.
+- IMAP layer: `mark_unseen()`, `set_seen_batch()`, `mark_flagged()`,
+  `mark_unflagged()`, `set_flagged_batch()`
+
+### Server-side search (`search` / `s`)
+- New command `search` — pure server-side IMAP `TEXT` search, distinct
+  from `grep` (which is now strictly client-side regex)
+- Quick key `s` → prefill `:search `
+- Non-ASCII queries via `CHARSET UTF-8 TEXT` (RFC 3501 §6.4.4)
+- CLI: `tep search "текст" [/1/Входящие]` with `-f text` / `-f json`
+- `imap_client.search_text(folder, query, constraint_uids=None)` —
+  optional UID-set narrowing for nested searches
+
+### Nested search-in-search
+- Both `search` and `grep` from results screen now **push** a new
+  results screen instead of replacing — `q` returns to the previous
+  level
+- Sub-search is constrained to parent's UIDs:
+  - `grep` over results — local regex on already-fetched headers (instant)
+  - `search` over results — IMAP `UID SEARCH UID <set> TEXT "..."`
+- Breadcrumb shows narrowing depth: `search: запрос (из 1000)`
+- Any combination works: `search → grep → search → grep → ...`,
+  `q` walks back through the stack
+
+### Forward preserves attachments
+- `forward` (and `:forward N`) now carries over all attachments of the
+  original message into the preview menu
+- User can drop unwanted attachments via «Удалить вложение» before send
+- `services/compose.build_forward()` returns `attachments` field
+
+### Per-UID message cache
+- `cache.set_messages()` no longer wipes the entire folder — uses
+  per-UID upsert, preserving headers from other pages
+- New `cache.get_messages_by_uids(account_id, folder, uids) → dict`
+- New `cache.delete_messages(account_id, folder, uids)` for targeted
+  invalidation
+- `MessagesScreen._load_page()` rewritten:
+  - First serves from cache by UID
+  - IMAP-fetches only the UIDs missing from cache
+  - "Загрузка..." shown only on actual misses
+- Going back to a previously-visited page is now instant
+- `invalidate()` also drops cache entries for the current page so flag
+  changes from IDLE refresh correctly
+
+### Folder unseen counts
+- `imap_client.get_folder_status(raw_name)` — STATUS first, with
+  EXAMINE + `UID SEARCH UNSEEN` fallback for servers that refuse
+  STATUS on currently-selected mailbox (Dovecot quirk that hid INBOX
+  unseen counts)
+- `imap_client.refresh_folder_counts(folders)` — bulk refresh of
+  unseen/total without re-listing
+- `cache.folders` schema: new column `counts_updated_at` (with migration)
+- `FoldersScreen._load_folders()` — refreshes counts from IMAP only if
+  cache is older than 5 minutes; switching between accounts no longer
+  triggers a STATUS storm
+
+### Connection error display
+- `App.connection_errors: dict[id → str]` populated by `_connect_all()`
+- `AccountsScreen` shows per-account error in red parens next to the
+  account name (instead of the old "blink and disappear" status line)
+- Empty password yields explicit «пароль не указан» status
+- `display.format_account_row(name, unseen, error=None)`
+
+### Password storage (Fernet + machine-id, mutt-style passwordeval)
+- New `tep.crypto` module: `encrypt`/`decrypt`/`generate_salt`/`run_password_cmd`
+- Stored passwords are encrypted with Fernet (AES-128-CBC + HMAC-SHA256),
+  key derived via PBKDF2-HMAC-SHA256 (200 000 iter) from
+  `/etc/machine-id` + per-config salt
+- Field rename: `password` (plaintext) → `password_encrypted`
+- Optional `password_cmd: "shell command"` per account — resolved via
+  subprocess on every load (mutt/`PassCmd` style). Takes priority over
+  stored password
+- `cryptography>=41.0` added to `pyproject.toml` and
+  `python3-cryptography` to `debian/control`
+- No migration: old plaintext passwords are silently dropped → user
+  re-enters once via Settings UI
+
+### Optional SMTP-only credentials
+- `smtp_login` / `smtp_password` / `smtp_password_cmd` per account
+  (all optional) — when set, override IMAP credentials for SMTP only.
+  Useful for sending via relay (SendGrid, Mailgun, corporate SMTP)
+  while keeping IMAP at the receiving provider
+- `config.get_smtp_credentials(account) → (login, password)` — single
+  resolution helper used by `smtp_client` and settings test
+- `From:` always remains the main account login
+
+### Account settings UI restructured
+- `AccountEditScreen` reduced to a 3-item dispatcher:
+  «Настройки IMAP», «Настройки SMTP», «Удалить аккаунт»
+- New `ImapSettingsScreen`: server, port, login, password command,
+  password, test connection
+- New `SmtpSettingsScreen`: server, port + optional login/cmd/password
+  override, isolated SMTP test
+- All inputs use `read_input_cooked(prompt, prefill=current)` — current
+  value is in the buffer for editing, empty value clears (for optional
+  fields)
+- Hint of currently-active fields: «(используется общий)» / «(не задана)»
+  / «задан» — at-a-glance status
+- Account renaming via `:rename имя` command (10-slot menu was full)
+
+### Bulk export from list / search results
+- `:export 0 1 [dir]` from message list — saves selected messages as
+  `.eml` to `config.downloads_dir` (or given dir)
+- `:export 0 1 [dir]` from search results — handles per-message source
+  folders correctly
+- New helper `tep.utils.message_eml_filename(uid, subject)` — UID-prefixed
+  safe filename, prevents identical-subject overwrite
+
+### Other
+- `ReaderScreen.get_breadcrumb()` shows `#<UID>` instead of subject
+- Breadcrumb path always begins with `/`; root screen shows `/`
+  (was `tep`)
+- `AccountsScreen.get_breadcrumb()` returns `[]`
+- 143 unit tests, all passing
+
 ## [0.2.4] - 2026-04-13
 
 ### Command refactoring (single-letter keys)

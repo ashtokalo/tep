@@ -1,9 +1,9 @@
 Package: tep
-Version: 0.2.4
+Version: 0.2.5
 Section: mail
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.10)
+Depends: python3 (>= 3.10), python3-cryptography
 Recommends: lynx | w3m | links, poppler-utils, python3-pil
 Suggests: chafa, jp2a, python3-html2text
 Maintainer: Alexey Shtokalo <alexey@shtokalo.net>
