@@ -71,8 +71,9 @@ HELP_TEXT = """
 
 
 class App:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, start_path: str | None = None):
         self.config = config
+        self._start_path = start_path
         self.commands = CommandRegistry(config)
         self.connections: dict[int, ImapClient] = {}
         self._stack: list[Screen] = []
@@ -480,12 +481,83 @@ class App:
         else:
             writeln("Отменено.")
 
+    def _navigate_to_start_path(self):
+        """Auto-navigate to start_path if provided (e.g. '1', '1/Входящие', '0')."""
+        if not self._start_path:
+            return
+
+        parts = self._start_path.split("/", 1)
+
+        # Resolve account
+        try:
+            acc_idx = int(parts[0])
+        except ValueError:
+            # Try by name
+            acc_idx = None
+            for i, acc in enumerate(self.config.accounts):
+                if acc.get("name", "").strip().lower() == parts[0].strip().lower():
+                    acc_idx = i + 1
+                    break
+            if acc_idx is None:
+                return
+
+        if acc_idx == 0:
+            # New messages pseudo-account
+            from tep.screens.messages import NewMessagesScreen
+            self._push(NewMessagesScreen(self.config, self.connections))
+            return
+
+        if acc_idx < 1 or acc_idx > len(self.config.accounts):
+            return
+
+        acc = self.config.accounts[acc_idx - 1]
+        account_id = acc.get("id", 0)
+
+        # Push folders screen
+        from tep.screens.folders import FoldersScreen
+        self._push(FoldersScreen(self.config, self.connections, account_id, self.cache))
+
+        if len(parts) < 2:
+            return
+
+        # Resolve folder
+        folder_name = parts[1].strip()
+        client = self.connections.get(account_id)
+        if not client:
+            return
+
+        folders = client.get_folders()
+        target = None
+        # By index
+        try:
+            idx = int(folder_name)
+            if 0 <= idx < len(folders):
+                target = folders[idx]
+        except ValueError:
+            pass
+        # By name
+        if not target:
+            lower = folder_name.lower()
+            for f in folders:
+                if f.name.strip().lower() == lower or f.raw_name.strip().lower() == lower:
+                    target = f
+                    break
+
+        if target:
+            from tep.screens.messages import MessagesScreen
+            self._push(MessagesScreen(
+                self.config, self.connections,
+                account_id, target.raw_name, target.name,
+                cache=self.cache,
+            ))
+
     def run(self):
         """Main application loop."""
         from tep.screens.accounts import AccountsScreen
 
         self._connect_all()
         self._push(AccountsScreen(self.config, self.connections, self.cache))
+        self._navigate_to_start_path()
         # IDLE started after first render to not block startup
         self._idle.start(self.config.accounts, self._on_new_mail)
 

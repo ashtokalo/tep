@@ -2,6 +2,81 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.0] - 2026-04-12
+
+### CLI interface (non-interactive mode)
+- New command `tep ls` — list accounts, folders, messages with pagination
+- New command `tep cat` — display message by UID or page index
+- New command `tep rm` — delete messages by UID (multiple at once)
+- New command `tep mv` — move messages between folders
+- New command `tep save` — save message as .eml or attachments by glob mask
+- New command `tep grep` — search with regex, cached pagination for subsequent pages
+- Global option `-f, --format text|json` for all commands
+- Command options `--page N`, `--page-size N`, `--preview`
+- UID syntax with `#` prefix: `1/#12345` unambiguously identifies messages vs folders
+- Path syntax: `account/folder/message` with names, indices, or UIDs
+- Auto-detection of accounts/folders by name (case-insensitive, trimmed)
+- Direct interactive launch: `tep 1/Входящие` opens TUI at specified path
+
+### Message list improvements
+- Attachment marker `@` on second line before date (dim, shifted left)
+- BODYSTRUCTURE-based attachment detection (APPLICATION, IMAGE, AUDIO, VIDEO types)
+- `has_attachments` field in SQLite cache and JSON output
+
+### Message preview improvements
+- BODYSTRUCTURE parser for finding correct text/plain part number
+- Full MIME part fetch (no size limit) with proper base64/QP decoding
+- UTF-8 priority with `errors="replace"` for corrupted bytes (fixes entire-message-as-koi8r bug)
+- HTML-to-text via lynx/w3m for preview (same converter as full view)
+- Preview cleanup: strips email quotes, citation lines, HTML tags, entities, markdown artifacts, image references, URLs, all `[...]` and `{...}` constructs
+
+### Attachment viewing
+- Content type detection by file extension for `application/octet-stream`
+- Case-insensitive extension matching (.PDF, .Json, .MD)
+- JSON pretty-print with `json.dumps(indent=2)`
+- XML formatting via `xml.dom.minidom.toprettyxml`
+- Markdown (.md) viewing as-is
+- Image ASCII art: chafa > jp2a > Pillow grayscale (` .:-=+*#%@`)
+- Supported image formats: PNG, JPEG, GIF, BMP, WebP, SVG, ICO
+
+### Send & save
+- IMAP APPEND to Sent folder after every successful send
+- `send_and_save()` helper — unified send+save for all send paths
+- Date and Message-ID headers on outgoing messages
+
+### Reply from message list
+- `answer N` — open editor for reply to message N
+- `answer N quick text` — send quick reply without editor
+- `answer-all N` / `forward N` — reply-all and forward from list
+- Confirmation prompt before sending
+
+### Security
+- `sanitize()` function: strips ANSI CSI/OSC injection, control chars, bidi overrides, zero-width chars
+- Applied to subject, sender, recipient in message list, preview, and reader view
+
+### Display
+- Buffered screen rendering: `screen_begin/screen_flush` with cursor-home + erase-tail
+- Per-line `\033[K` erase — no old content showing through
+- Screen-aware line wrapping in reader (accounts for terminal width)
+- `render_status()` pauses buffer for transient loading messages
+
+### Bug fixes
+- Fixed exit hang: IDLE socket force-close instead of blocking `logout()`
+- Fixed French AZERTY layout corrupting `q` key (now only non-ASCII chars mapped)
+- Fixed `messages.py` IndentationError from removed `clear_screen()` call
+- Fixed `get_terminal_width` missing import in reader and attachment screens
+- Fixed `_decode_payload` falling through to koi8-r for valid UTF-8 with one corrupted byte
+- Fixed cache corruption on startup (auto-delete + recreate)
+- Fixed folder order mismatch between navigation and move picker (sort_order in cache)
+- Fixed stale message list after delete/move in search results
+
+### Package
+- Makefile with `make deb` target
+- debian/ directory with control, copyright, postinst
+- CHANGELOG.md with full history
+- Package renamed: `src/` → `src/tep/` (fixes pyproject.toml mismatch)
+- `pip install .` now works correctly
+
 ## [0.1.0] - 2026-04-12
 
 ### Core
