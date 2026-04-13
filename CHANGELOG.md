@@ -2,6 +2,74 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.4] - 2026-04-13
+
+### Command refactoring (single-letter keys)
+- `r` → reply (was `a`/answer), `a` → reply-all (was `aa`)
+- `x` → export (was `s`/save) — applied to TUI and CLI
+- `m` → move (was `v`), `t` → top/main screen (was `m`)
+- `g` → grep (was `/`); search command renamed `find` → `grep` (regex-aware)
+- Removed `?` as alias for help (only `h` now)
+- `Home`/`End` keys added as alternatives to `b`/`e` for begin/end
+- New `copy`/`cp` command (IMAP COPY) — same syntax as `move` for single
+  message in reader and bulk in list/search results
+
+### Path syntax (absolute paths with `/`)
+- All paths must start with `/`: `/1`, `/1/Входящие`, `/1/#12345`, `/0`
+- Relative paths support `..`: `cd ..`, `cd ../spam`, `cd ../../1/Inbox`
+- Direct TUI launch: `tep /1/Входящие` (no more bare `tep 1`)
+- CLI commands consistently use absolute paths
+- `move`/`copy` accept path as last token: `move 1 3 ../Архив`,
+  `copy 0 /1/Backup` — direct operation without picker
+- `services/resolve.py:resolve_folder_path()` — single resolver for both
+  absolute and relative paths
+
+### CLI: JSON default + `path` field
+- Default output format is now `json` (use `-f text` for human-readable)
+- Every entity (account, folder, message, attachment) includes a `path`
+  field that can be reused with any other command
+- `export /1/Inbox/#UID/dogovor.pdf` — exact filename selector for
+  attachments (in addition to wildcards `*.pdf`)
+- `export 0 1 [dir]` from message list / search results — bulk export
+  with optional destination directory; default = `config.downloads_dir`
+- Exported `.eml` filenames now prefixed with UID
+  (`<uid>-<safe-subject>.eml`) so identical-subject messages don't
+  overwrite each other
+
+### Compose menu improvements
+- Preview menu has new "Редактировать поля" item — re-runs To/Cc/Bcc/
+  Subject inputs with current values prefilled
+- `compose N` (open draft) now jumps straight to preview menu instead of
+  re-asking each field; user can edit anything via the menu
+- When editing a draft, the save option is labeled "Сохранить" instead
+  of "Сохранить в черновики" (old draft is replaced, not duplicated)
+- New `skip_input`/`is_draft` parameters in `compose_interactive`
+
+### Priority / Importance
+- Outgoing high-priority mail now sets all standard headers:
+  `X-Priority: 1 (Highest)`, `X-MSMail-Priority: High`,
+  `Importance: High`, `Priority: urgent`
+- Sent/Drafts copies of high-priority messages get IMAP `\Flagged` flag
+  → tep displays `!` in the local list view
+- Incoming messages: `fetch_headers` and `fetch_extra_info` parse
+  X-Priority/Importance/Priority headers and treat the message as flagged
+  in the list (yellow `!`)
+- `imap_client._is_high_priority(msg)` — central detection helper
+
+### Move/copy from search results
+- `move`/`copy` now work in search results screen (was missing — only
+  delete worked previously)
+- Per-message source folder is preserved; bulk operations group selected
+  messages by source folder before COPY/MOVE/EXPUNGE
+- New picker `_SearchMovePicker` for folder selection
+- New `_BulkMovePicker(copy_only=...)` parameter to share UI
+
+### Other
+- `_handle_compose_from_draft` extracts BCC/priority/read-receipt from
+  raw message before reopening for edit
+- Hint lines updated across screens for new key bindings
+- 143 unit tests, all passing
+
 ## [0.2.3] - 2026-04-12
 
 ### Interactive compose (replaces editor-only flow)

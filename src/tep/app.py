@@ -17,7 +17,9 @@ from tep.display import (
 from tep.imap_client import ImapClient
 from tep.input import (
     KEY_DOWN,
+    KEY_END,
     KEY_ESCAPE,
+    KEY_HOME,
     KEY_LEFT,
     KEY_PAGE_DOWN,
     KEY_PAGE_UP,
@@ -44,29 +46,33 @@ HELP_TEXT = """
   k/↑         Предыдущая страница / прокрутка вверх
   PgDn        +10 страниц
   PgUp        -10 страниц
-  b           Первая страница (begin)
-  e           Последняя страница (end)
+  b/Home      Первая страница (begin)
+  e/End       Последняя страница (end)
   →/n         Следующее письмо
   ←/p         Предыдущее письмо
   q/Escape    Назад / выход
-  m           Главный экран (menu)
-  h/?         Эта справка
+  t           Главный экран (top)
+  h           Эта справка
 
 Действия (переход в режим команды с предзаполнением):
   d           delete — удалить (в списке: delete 1 3 5)
-  a           answer — ответить
+  r           reply — ответить
+  a           reply-all — ответить всем
   f           forward — переслать
-  s           save — сохранить (путь предзаполнен)
+  x           export — сохранить (путь предзаполнен)
   c           compose — написать новое письмо
-  v           move — переместить (в reader: сразу выбор папки)
-  /           find — поиск (regex по отправителю, теме)
+  m           move — переместить (в reader: сразу выбор папки)
+  g           grep — поиск (regex по отправителю, теме)
 
 Режим команд (Enter → : → текст → Enter):
-  answer-all / aa / всем    Ответить всем
+  reply-all / всем          Ответить всем
   move 1 3 5                Переместить несколько писем в папку
   delete 1 3 5              Удалить несколько писем
-  find текст                Поиск писем (в папке или по всему аккаунту)
-  cd 1/Входящие             Перейти в папку (cd .., cd ~, cd 0)
+  grep текст                Поиск писем (regex; в папке или по всему аккаунту)
+  cd /1/Входящие            Перейти в папку (абсолютный путь начинается с /)
+  cd ..  /  cd ../spam      Подняться на уровень / на уровень + перейти в spam
+  cd /                      Главный экран (список аккаунтов)
+  cd /0                     Новые письма со всех аккаунтов
   (Esc — отмена, ←→ курсор, Ctrl+←→ по словам, ↑↓ история)
 """.strip()
 
@@ -181,11 +187,12 @@ class App:
     # Map of instant keys to command prefill strings
     _PREFILL_KEYS = {
         "delete": "delete ",
-        "save": None,    # screen provides the prefill with path
-        "answer": "answer ",
+        "export": None,    # screen provides the prefill with path
+        "reply": "reply ",
+        "reply-all": "reply-all ",
         "forward": "forward ",
         "compose": "compose ",
-        "find": "find ",
+        "grep": "grep ",
         "move": None,    # reader: immediate picker, list: "move " prefill
     }
 
@@ -235,7 +242,7 @@ class App:
             else:
                 self._pop()
             return
-        if resolved == "menu":
+        if resolved == "top":
             self._go_to_menu()
             return
         if resolved == "help":
@@ -260,8 +267,8 @@ class App:
                 self._handle_compose()
             return
 
-        # Find — delegate to screen, which knows the context
-        if resolved == "find":
+        # Grep — delegate to screen, which knows the context
+        if resolved == "grep":
             result = screen.handle_command(cmd)
             self._handle_result(result)
             return
@@ -322,6 +329,10 @@ class App:
             cmd = "next"
         elif key == KEY_LEFT:
             cmd = "prev"
+        elif key == KEY_HOME:
+            cmd = "begin"
+        elif key == KEY_END:
+            cmd = "end"
         elif key == KEY_ESCAPE:
             cmd = "quit"
 
@@ -410,8 +421,8 @@ class App:
                 self._pop()
             return True
 
-        # Menu
-        if cmd == "menu":
+        # Top (main menu)
+        if cmd == "top":
             self._go_to_menu()
             return True
 
@@ -471,95 +482,133 @@ class App:
             writeln("Отправлено!")
 
     def _handle_cd(self, path: str):
-        """Navigate to path: cd 0, cd 1, cd 1/Входящие, cd .."""
+        """Navigate to path. Absolute paths start with /:
+          cd /                — main screen
+          cd /1               — account 1
+          cd /1/Входящие      — folder of account 1
+          cd /1/#12345        — message UID 12345
+        Relative paths use ..:
+          cd ..               — up one level
+          cd ../spam          — up one, then enter 'spam'
+        """
         path = path.strip()
+        if not path:
+            return
 
-        if path == "..":
-            # Go up one level
+        # Absolute path
+        if path.startswith("/"):
+            self._go_to_menu()
+            rest = path.lstrip("/")
+            if rest:
+                self._navigate_path_parts(rest.split("/"))
+            return
+
+        # Relative — must start with .. (one or more)
+        parts = path.split("/")
+        while parts and parts[0] == "..":
             if len(self._stack) > 1:
                 self._pop()
-            return
+            parts.pop(0)
+        if parts:
+            self._navigate_path_parts(parts)
 
-        if path == "/" or path == "~":
-            # Go to root (accounts list)
-            self._go_to_menu()
-            return
+    def _navigate_path_parts(self, parts: list[str]):
+        """Push screens for each path component based on the current stack top."""
+        from tep.screens.accounts import AccountsScreen
+        from tep.screens.folders import FoldersScreen
+        from tep.screens.messages import MessagesScreen, NewMessagesScreen
 
-        # Navigate to absolute path — go to menu first, then navigate
-        self._go_to_menu()
-        self._start_path = path
-        self._navigate_to_start_path()
-        self._start_path = None
+        for part in parts:
+            part = part.strip()
+            if not part:
+                continue
+            top = self._current_screen()
+            if isinstance(top, AccountsScreen):
+                if not self._push_account(part):
+                    return
+            elif isinstance(top, FoldersScreen):
+                if not self._push_folder(top.account_id, part):
+                    return
+            elif isinstance(top, (MessagesScreen, NewMessagesScreen)):
+                # Could push a reader screen by #UID — not implemented for cd
+                return
+            else:
+                return
 
-    def _navigate_to_start_path(self):
-        """Auto-navigate to start_path if provided (e.g. '1', '1/Входящие', '0')."""
-        if not self._start_path:
-            return
+    def _push_account(self, name_or_idx: str) -> bool:
+        """Push folders screen (or new-mail) for the named account. Returns True on success."""
+        from tep.screens.folders import FoldersScreen
+        from tep.screens.messages import NewMessagesScreen
 
-        parts = self._start_path.split("/", 1)
-
-        # Resolve account
+        name_or_idx = name_or_idx.strip()
+        # Numeric index
         try:
-            acc_idx = int(parts[0])
+            acc_idx = int(name_or_idx)
         except ValueError:
-            # Try by name
             acc_idx = None
             for i, acc in enumerate(self.config.accounts):
-                if acc.get("name", "").strip().lower() == parts[0].strip().lower():
+                if acc.get("name", "").strip().lower() == name_or_idx.lower():
                     acc_idx = i + 1
                     break
             if acc_idx is None:
-                return
+                return False
 
         if acc_idx == 0:
-            # New messages pseudo-account
-            from tep.screens.messages import NewMessagesScreen
             self._push(NewMessagesScreen(self.config, self.connections))
-            return
+            return True
 
         if acc_idx < 1 or acc_idx > len(self.config.accounts):
-            return
+            return False
 
         acc = self.config.accounts[acc_idx - 1]
-        account_id = acc.get("id", 0)
+        self._push(FoldersScreen(self.config, self.connections,
+                                 acc.get("id", 0), self.cache))
+        return True
 
-        # Push folders screen
-        from tep.screens.folders import FoldersScreen
-        self._push(FoldersScreen(self.config, self.connections, account_id, self.cache))
+    def _push_folder(self, account_id: int, name_or_idx: str) -> bool:
+        """Push messages screen for named folder of account. Returns True on success."""
+        from tep.screens.messages import MessagesScreen
 
-        if len(parts) < 2:
-            return
-
-        # Resolve folder
-        folder_name = parts[1].strip()
         client = self.connections.get(account_id)
         if not client:
-            return
-
+            return False
         folders = client.get_folders()
+
         target = None
         # By index
         try:
-            idx = int(folder_name)
+            idx = int(name_or_idx)
             if 0 <= idx < len(folders):
                 target = folders[idx]
         except ValueError:
             pass
-        # By name
+        # By name (case-insensitive)
         if not target:
-            lower = folder_name.lower()
+            lower = name_or_idx.lower()
             for f in folders:
                 if f.name.strip().lower() == lower or f.raw_name.strip().lower() == lower:
                     target = f
                     break
+        if not target:
+            return False
 
-        if target:
-            from tep.screens.messages import MessagesScreen
-            self._push(MessagesScreen(
-                self.config, self.connections,
-                account_id, target.raw_name, target.name,
-                cache=self.cache,
-            ))
+        self._push(MessagesScreen(
+            self.config, self.connections,
+            account_id, target.raw_name, target.name,
+            cache=self.cache,
+        ))
+        return True
+
+    def _navigate_to_start_path(self):
+        """Auto-navigate to start_path if provided. Path must be absolute (e.g. '/1/Входящие')."""
+        if not self._start_path:
+            return
+        path = self._start_path.strip()
+        if not path.startswith("/"):
+            return
+        rest = path.lstrip("/")
+        if rest:
+            self._navigate_path_parts(rest.split("/"))
 
     def run(self):
         """Main application loop."""

@@ -47,22 +47,22 @@ def translate_layout(key: str) -> str:
 # Instant keys mapped to command names (mode ?)
 INSTANT_KEYS = {
     "d": "delete",
-    "a": "answer",
+    "r": "reply",
+    "a": "reply-all",
     "f": "forward",
-    "s": "save",
+    "x": "export",
     "c": "compose",
-    "m": "menu",
+    "m": "move",
+    "t": "top",
     "n": "next",
     "p": "prev",
     "h": "help",
-    "?": "help",
     "q": "quit",
     "j": "page_down",
     "k": "page_up",
     "b": "begin",
     "e": "end",
-    "/": "find",
-    "v": "move",
+    "g": "grep",
 }
 
 

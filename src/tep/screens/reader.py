@@ -197,11 +197,12 @@ class ReaderScreen(Screen):
         Empty string means 'handle immediately, no : mode'."""
         if cmd == "move":
             return ""  # immediate — open folder picker directly
-        if cmd == "save":
+        if cmd == "export":
+            from tep.utils import message_eml_filename
             subject = self._parsed.subject if self._parsed else "message"
-            safe_name = "".join(c if c.isalnum() or c in " -_." else "_" for c in subject)[:50]
-            path = os.path.expanduser(f"{self.config.downloads_dir}/{safe_name}.eml")
-            return f"save {path}"
+            filename = message_eml_filename(self.msg_info.uid, subject)
+            path = os.path.expanduser(f"{self.config.downloads_dir}/{filename}")
+            return f"export {path}"
         return cmd + " "
 
     def handle_command(self, command: str) -> ScreenResult:
@@ -209,39 +210,37 @@ class ReaderScreen(Screen):
         cmd = parts[0] if parts else ""
         args = parts[1].strip() if len(parts) > 1 else ""
 
-        from tep.commands import CommandRegistry
         # Resolve first word
         resolved = cmd.lower()
         # Check common aliases
         alias_map = {
-            "aa": "answer-all", "всем": "answer-all",
-            "r": "answer", "ответить": "answer",
+            "всем": "reply-all",
+            "ответить": "reply",
             "del": "delete", "удалить": "delete",
             "переслать": "forward",
-            "сохранить": "save",
+            "сохранить": "export", "save": "export",
             "mv": "move", "переместить": "move",
+            "cp": "copy", "копировать": "copy", "скопировать": "copy",
             "написать": "compose", "new": "compose",
         }
         resolved = alias_map.get(resolved, resolved)
 
-        if resolved == "answer-all":
+        if resolved == "reply-all":
             return self._handle_reply(reply_all=True)
         if resolved == "move":
-            return self._handle_move()
+            return self._handle_move(args)
+        if resolved == "copy":
+            return self._handle_copy(args)
         if resolved == "delete":
             return self._handle_delete()
-        if resolved in ("answer", "reply"):
+        if resolved == "reply":
             return self._handle_reply(reply_all=False)
         if resolved == "forward":
             return self._handle_forward()
-        if resolved == "save":
+        if resolved == "export":
             return self._handle_save(args)
         if resolved == "compose":
             return self._handle_compose()
-        if command in ("forward", "переслать"):
-            return self._handle_forward()
-        if command in ("save", "сохранить"):
-            return self._handle_save()
         return ScreenResult.none()
 
     def _handle_delete(self) -> ScreenResult:
@@ -287,9 +286,10 @@ class ReaderScreen(Screen):
             return ScreenResult.none()
 
         if not path:
+            from tep.utils import message_eml_filename
             subject = self._parsed.subject if self._parsed else "message"
-            safe_name = "".join(c if c.isalnum() or c in " -_." else "_" for c in subject)[:50]
-            path = os.path.expanduser(f"{self.config.downloads_dir}/{safe_name}.eml")
+            filename = message_eml_filename(self.msg_info.uid, subject)
+            path = os.path.expanduser(f"{self.config.downloads_dir}/{filename}")
 
         path = os.path.expanduser(path)
         try:
@@ -301,8 +301,47 @@ class ReaderScreen(Screen):
 
         return ScreenResult.none()
 
-    def _handle_move(self) -> ScreenResult:
-        """Show folder picker for move."""
+    def _handle_move(self, target_path: str = "") -> ScreenResult:
+        return self._handle_move_or_copy(target_path, copy_only=False)
+
+    def _handle_copy(self, target_path: str = "") -> ScreenResult:
+        return self._handle_move_or_copy(target_path, copy_only=True)
+
+    def _handle_move_or_copy(self, target_path: str, copy_only: bool) -> ScreenResult:
+        """Move or copy message. With path argument (/abs or ../rel) — direct,
+        otherwise — show folder picker."""
+        verb_err = "копирования" if copy_only else "перемещения"
+        target_path = target_path.strip()
+        if target_path and (target_path.startswith("/") or target_path.startswith("..")):
+            from tep.services.resolve import resolve_folder_path
+            account_id, folder_raw, folder_name = resolve_folder_path(
+                self.config, self.connections, target_path,
+                cur_account_id=self.account_id,
+                cur_folder_name=self.folder_name,
+            )
+            if account_id is None:
+                writeln(red(folder_raw))
+                return ScreenResult.none()
+            if account_id != self.account_id:
+                writeln(red(f"{'Копирование' if copy_only else 'Перемещение'} между аккаунтами не поддерживается"))
+                return ScreenResult.none()
+            client = self.connections.get(self.account_id)
+            if not client:
+                return ScreenResult.none()
+            if copy_only:
+                err = client.copy_message(self.folder_raw, self.msg_info.uid, folder_raw)
+            else:
+                err = client.move_message(self.folder_raw, self.msg_info.uid, folder_raw)
+            if err:
+                writeln(red(err))
+                return ScreenResult.none()
+            if copy_only:
+                writeln(f"Скопировано в {folder_name}.")
+                return ScreenResult.none()
+            writeln(f"Перемещено в {folder_name}.")
+            self.modified = True
+            return self._go_next_or_quit()
+
         folders = None
         # Try cache first
         if self.cache:
@@ -322,6 +361,7 @@ class ReaderScreen(Screen):
             self.config, self.connections,
             self.account_id, self.folder_raw, self.msg_info.uid,
             folders, self.get_breadcrumb(),
+            copy_only=copy_only,
         ))
 
     def _compose_and_send(self, to: str, cc: str, subject: str, body: str) -> ScreenResult:
@@ -416,14 +456,14 @@ class ReaderScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  →/←-след/пред  d-удалить  a-ответить  f-переслать  s-сохранить  h-помощь"
+        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  h-помощь"
 
 
 class _MovePicker(Screen):
-    """Temporary screen for picking a target folder when moving messages."""
+    """Temporary screen for picking a target folder when moving/copying a message."""
 
     def __init__(self, config, connections, account_id, folder_raw, uid,
-                 folders, parent_crumbs):
+                 folders, parent_crumbs, copy_only: bool = False):
         self.config = config
         self.connections = connections
         self.account_id = account_id
@@ -431,11 +471,12 @@ class _MovePicker(Screen):
         self.uid = uid
         self.folders = folders
         self._crumbs = parent_crumbs
+        self.copy_only = copy_only
         self.page = 0
         self.total_pages = math.ceil(len(folders) / PAGE_SIZE) if folders else 0
 
     def get_breadcrumb(self):
-        return ["Переместить в"]
+        return ["Скопировать в" if self.copy_only else "Переместить в"]
 
     def render(self):
         start = self.page * PAGE_SIZE
@@ -453,22 +494,28 @@ class _MovePicker(Screen):
                 target = page_items[idx]
                 client = self.connections.get(self.account_id)
                 if client:
-                    err = client.move_message(self.folder_raw, self.uid, target.raw_name)
+                    if self.copy_only:
+                        err = client.copy_message(self.folder_raw, self.uid, target.raw_name)
+                        verb = "Скопировано в"
+                    else:
+                        err = client.move_message(self.folder_raw, self.uid, target.raw_name)
+                        verb = "Перемещено в"
                     if err:
                         writeln(red(err))
                     else:
-                        writeln(f"Перемещено в {target.name}")
-                        self.modified = True
+                        writeln(f"{verb} {target.name}")
+                        if not self.copy_only:
+                            self.modified = True
                 return ScreenResult.quit()
         return ScreenResult.none()
 
 
 class _BulkMovePicker(Screen):
-    """Folder picker for bulk move from message list."""
+    """Folder picker for bulk move/copy from message list."""
 
     def __init__(self, config, connections, cache,
                  account_id, folder_raw,
-                 messages, all_uids, folders):
+                 messages, all_uids, folders, copy_only: bool = False):
         self.config = config
         self.connections = connections
         self.cache = cache
@@ -477,11 +524,13 @@ class _BulkMovePicker(Screen):
         self.messages = messages  # list of (MessageInfo, absolute_index)
         self.all_uids = all_uids
         self.folders = folders
+        self.copy_only = copy_only
         self.page = 0
         self.total_pages = math.ceil(len(folders) / PAGE_SIZE) if folders else 0
 
     def get_breadcrumb(self):
-        return [f"Переместить {len(self.messages)} писем в"]
+        verb = "Скопировать" if self.copy_only else "Переместить"
+        return [f"{verb} {len(self.messages)} писем в"]
 
     def render(self):
         start = self.page * PAGE_SIZE
@@ -502,13 +551,16 @@ class _BulkMovePicker(Screen):
                     return ScreenResult.quit()
 
                 uids = [msg.uid for msg, _ in sorted(self.messages, key=lambda x: x[1], reverse=True)]
-                moved, _ = client.move_batch(self.folder_raw, uids, target.raw_name)
-                # Remove moved UIDs from local list
-                for msg, abs_idx in sorted(self.messages, key=lambda x: x[1], reverse=True):
-                    if 0 <= abs_idx < len(self.all_uids):
-                        self.all_uids.pop(abs_idx)
-
-                writeln(f"Перемещено в {target.name}: {moved}")
-                self.modified = True
+                if self.copy_only:
+                    n, _ = client.copy_batch(self.folder_raw, uids, target.raw_name)
+                    writeln(f"Скопировано в {target.name}: {n}")
+                else:
+                    n, _ = client.move_batch(self.folder_raw, uids, target.raw_name)
+                    # Remove moved UIDs from local list
+                    for msg, abs_idx in sorted(self.messages, key=lambda x: x[1], reverse=True):
+                        if 0 <= abs_idx < len(self.all_uids):
+                            self.all_uids.pop(abs_idx)
+                    writeln(f"Перемещено в {target.name}: {n}")
+                    self.modified = True
                 return ScreenResult.quit()
         return ScreenResult.none()

@@ -1,17 +1,19 @@
 """Command-line interface for non-interactive one-shot operations.
 
+All paths are absolute and start with '/'.
+
 Usage:
-  tep ls                        — list accounts
-  tep ls 1                      — list folders of account 1
-  tep ls 1/Входящие             — list messages in Inbox
-  tep ls 0                      — new messages from all accounts
-  tep cat 1/Входящие/0          — show first message (by page index)
-  tep cat 1/12345               — show message by IMAP UID
-  tep del 1/12345               — delete message by UID
-  tep del 1/12345 1/12346       — delete multiple
-  tep save 1/12345 out.eml      — save message as .eml
-  tep save 1/12345/* ./dir      — save all attachments
-  tep save 1/12345/*.pdf ./dir  — save matching attachments
+  tep ls                           — list accounts
+  tep ls /1                        — list folders of account 1
+  tep ls /1/Входящие               — list messages in Inbox
+  tep ls /0                        — new messages from all accounts
+  tep cat /1/Входящие/0            — show first message (by page index)
+  tep cat /1/#12345                — show message by IMAP UID
+  tep rm /1/#12345                 — delete message by UID
+  tep rm /1/#12345 /1/#12346       — delete multiple
+  tep export /1/#12345 out.eml     — save message as .eml
+  tep export /1/#12345/* ./dir     — save all attachments
+  tep export /1/#12345/*.pdf ./dir — save matching attachments
 
 Options:
   --page N         page number (default: 1)
@@ -32,7 +34,7 @@ from tep.mime_handler import parse_message
 def run_cli(args: list[str], config: Config, fmt: str = "text"):
     """Entry point for CLI mode."""
     if not args:
-        _error("Использование: tep ls|cat|del|save [путь] [опции]")
+        _error("Использование: tep ls|cat|rm|mv|export|grep [путь] [опции]")
         return 1
 
     cmd = args[0]
@@ -73,8 +75,10 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
             return _cmd_rm(config, connections, positional, output)
         elif cmd == "mv":
             return _cmd_mv(config, connections, positional, output)
-        elif cmd == "save":
-            return _cmd_save(config, connections, positional)
+        elif cmd == "cp":
+            return _cmd_cp(config, connections, positional, output)
+        elif cmd == "export":
+            return _cmd_export(config, connections, positional)
         elif cmd == "grep":
             return _cmd_grep(config, connections, positional, page, page_size, output, preview)
         else:
@@ -83,6 +87,41 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
     finally:
         for c in connections.values():
             c.disconnect()
+
+
+def _account_index(config: Config, account_id: int) -> int:
+    """Return 1-based index of the account, or 0 if not found."""
+    for i, acc in enumerate(config.accounts):
+        if acc.get("id") == account_id:
+            return i + 1
+    return 0
+
+
+def _account_path(config: Config, account_id: int) -> str:
+    return f"/{_account_index(config, account_id)}"
+
+
+def _folder_name_for(client: ImapClient | None, folder_raw: str) -> str:
+    """Return the human-readable folder name for a raw IMAP name."""
+    if not client:
+        return folder_raw
+    try:
+        for f in client.get_folders():
+            if f.raw_name == folder_raw:
+                return f.name
+    except Exception:
+        pass
+    return folder_raw
+
+
+def _folder_path(config: Config, client: ImapClient | None, account_id: int,
+                 folder_raw: str) -> str:
+    return f"{_account_path(config, account_id)}/{_folder_name_for(client, folder_raw)}"
+
+
+def _message_path(config: Config, client: ImapClient | None, account_id: int,
+                  folder_raw: str, uid) -> str:
+    return f"{_folder_path(config, client, account_id, folder_raw)}/#{uid}"
 
 
 def _connect_all(config: Config) -> dict[int, ImapClient]:
@@ -102,15 +141,22 @@ def _connect_all(config: Config) -> dict[int, ImapClient]:
 
 
 def _resolve_path(config: Config, connections: dict, path_str: str):
-    """Parse path like '1/Входящие/0' or '1/#12345' into components.
+    """Parse absolute path like '/1/Входящие/0' or '/1/#12345' into components.
 
     Returns (account_id, folder_raw, msg_identifier).
-    If second part starts with # — it's a UID (no folder needed).
+    Path must start with '/'. If second segment starts with # — it's a UID.
     """
     if not path_str:
         return None, None, None
 
-    parts = path_str.split("/", 2)
+    if not path_str.startswith("/"):
+        _error(f"Путь должен начинаться с /: {path_str}")
+        return None, None, None
+
+    parts = path_str.lstrip("/").split("/", 2)
+    if not parts or not parts[0]:
+        return None, None, None
+
     account_id = _resolve_account(config, parts[0])
     if account_id is None:
         _error(f"Аккаунт не найден: {parts[0]}")
@@ -119,7 +165,7 @@ def _resolve_path(config: Config, connections: dict, path_str: str):
     if len(parts) < 2:
         return account_id, None, None
 
-    # #UID syntax: 1/#12345
+    # #UID syntax: /1/#12345
     if parts[1].startswith("#"):
         uid = parts[1][1:]  # strip #
         return account_id, None, uid
@@ -132,7 +178,7 @@ def _resolve_path(config: Config, connections: dict, path_str: str):
     if len(parts) < 3:
         return account_id, folder_raw, None
 
-    # 1/Входящие/#12345 or 1/Входящие/0 (page index)
+    # /1/Входящие/#12345 or /1/Входящие/0 (page index)
     msg_id = parts[2]
     if msg_id.startswith("#"):
         return account_id, folder_raw, msg_id[1:]
@@ -210,6 +256,7 @@ def _ls_accounts(config, connections, output):
         if aid in connections:
             unseen = connections[aid].get_unseen_count("INBOX")
         items.append({
+            "path": f"/{i + 1}",
             "index": i + 1,
             "id": aid,
             "name": acc.get("name", acc.get("login", "?")),
@@ -219,10 +266,10 @@ def _ls_accounts(config, connections, output):
     if output == "json":
         print(json.dumps(items, ensure_ascii=False, indent=2))
     else:
-        print(f"[0] Новые письма - {sum(a['unseen'] for a in items)}")
+        print(f"/0 Новые письма - {sum(a['unseen'] for a in items)}")
         for a in items:
             unseen_s = f" - {a['unseen']} новых" if a["unseen"] else ""
-            print(f"[{a['index']}] {a['name']}{unseen_s}")
+            print(f"{a['path']} {a['name']}{unseen_s}")
     return 0
 
 
@@ -232,9 +279,11 @@ def _ls_folders(config, connections, account_id, output):
         _error("Нет подключения к аккаунту")
         return 1
     folders = client.get_folders()
+    acc_path = _account_path(config, account_id)
     items = []
     for i, f in enumerate(folders):
         items.append({
+            "path": f"{acc_path}/{f.name}",
             "index": i,
             "name": f.name,
             "raw_name": f.raw_name,
@@ -247,7 +296,7 @@ def _ls_folders(config, connections, account_id, output):
     else:
         for f in items:
             unseen_s = f" - {f['unseen']} новых" if f["unseen"] else ""
-            print(f"[{f['index']}] {f['name']}{unseen_s}")
+            print(f"{f['path']}{unseen_s}")
     return 0
 
 
@@ -273,16 +322,22 @@ def _ls_messages(config, connections, account_id, folder_raw, page, page_size, o
 
     messages = client.fetch_headers(folder_raw, page_uids)
 
-    # Fetch extra info (preview + attachments)
+    # Fetch extra info (preview + attachments + priority)
     extra = {}
     if messages:
         extra = client.fetch_extra_info(folder_raw, page_uids, with_preview=preview)
+        for m in messages:
+            if extra.get(m.uid, {}).get("high_priority"):
+                m.flagged = True
+
+    folder_path = _folder_path(config, client, account_id, folder_raw)
 
     if output == "json":
         items = []
         for i, m in enumerate(messages):
             info = extra.get(m.uid, {})
             item = {
+                "path": f"{folder_path}/#{m.uid}",
                 "index": i,
                 "uid": f"#{m.uid}",
                 "sender": m.sender,
@@ -306,7 +361,7 @@ def _ls_messages(config, connections, account_id, folder_raw, page, page_size, o
             flag = "!" if m.flagged else ""
             attach = "@ " if info.get("has_attachments") else ""
             date_s = format_date_list(m.date)
-            print(f"#{m.uid}{mark}{flag}{sanitize(m.subject)}")
+            print(f"{folder_path}/#{m.uid}{mark}{flag}{sanitize(m.subject)}")
             print(f"   {attach}{date_s}  {sanitize(m.sender)}")
             if preview and info.get("preview"):
                 print(f"     {sanitize(info['preview'])[:120]}")
@@ -342,7 +397,10 @@ def _ls_new_messages(config, connections, page, page_size, output, preview=False
     if output == "json":
         items = []
         for i, (m, aid, aname, info) in enumerate(page_msgs):
+            client = connections.get(aid)
+            path = _message_path(config, client, aid, "INBOX", m.uid)
             item = {
+                "path": path,
                 "index": i,
                 "uid": f"#{m.uid}",
                 "account_id": aid,
@@ -361,8 +419,10 @@ def _ls_new_messages(config, connections, page, page_size, output, preview=False
         from tep.utils import format_date_list, sanitize
         print(f"Новые письма: {total} (стр. {page} из {total_pages})")
         for i, (m, aid, aname, info) in enumerate(page_msgs):
+            client = connections.get(aid)
+            path = _message_path(config, client, aid, "INBOX", m.uid)
             attach = "@ " if info.get("has_attachments") else ""
-            print(f"#{m.uid}*{sanitize(m.subject)}")
+            print(f"{path}*{sanitize(m.subject)}")
             print(f"   {attach}{format_date_list(m.date)}  {sanitize(m.sender)}  [{aname}]")
             if preview and info.get("preview"):
                 print(f"     {sanitize(info['preview'])[:120]}")
@@ -422,9 +482,11 @@ def _cmd_cat(config, connections, positional, output):
         return 1
 
     parsed = parse_message(msg)
+    msg_path = _message_path(config, client, account_id, folder_raw, uid)
 
     if output == "json":
         data = {
+            "path": msg_path,
             "uid": f"#{uid}",
             "from": parsed.from_addr,
             "to": parsed.to_addr,
@@ -433,20 +495,25 @@ def _cmd_cat(config, connections, positional, output):
             "subject": parsed.subject,
             "body": parsed.text_body,
             "attachments": [
-                {"filename": a.filename, "content_type": a.content_type, "size": a.size}
+                {
+                    "path": f"{msg_path}/{a.filename}",
+                    "filename": a.filename,
+                    "content_type": a.content_type,
+                    "size": a.size,
+                }
                 for a in parsed.attachments
             ],
         }
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         from tep.utils import sanitize, format_date_full
+        print(f"Путь: {msg_path}")
         print(f"От: {sanitize(parsed.from_addr)}")
         print(f"Кому: {sanitize(parsed.to_addr)}")
         if parsed.cc_addr:
             print(f"Копия: {sanitize(parsed.cc_addr)}")
         print(f"Дата: {format_date_full(parsed.date)}")
         print(f"Тема: {sanitize(parsed.subject)}")
-        print(f"UID: #{uid}")
         print()
         print(parsed.text_body or "(пустое письмо)")
         if parsed.attachments:
@@ -454,7 +521,7 @@ def _cmd_cat(config, connections, positional, output):
             print("--- Вложения ---")
             for a in parsed.attachments:
                 from tep.utils import format_size
-                print(f"  {a.filename} ({format_size(a.size)}, {a.content_type})")
+                print(f"  {msg_path}/{a.filename} ({format_size(a.size)}, {a.content_type})")
     return 0
 
 
@@ -496,7 +563,7 @@ def _cmd_rm(config, connections, positional, output):
 def _cmd_mv(config, connections, positional, output):
     """Move messages: tep mv ACC/UID ACC/FOLDER [ACC/UID ACC/FOLDER ...]"""
     if len(positional) < 2:
-        _error("Использование: tep mv аккаунт/UID аккаунт/папка [...]")
+        _error("Использование: tep mv /аккаунт/UID /аккаунт/папка [...]")
         return 1
 
     if len(positional) % 2 != 0:
@@ -517,10 +584,14 @@ def _cmd_mv(config, connections, positional, output):
             continue
         src_account_id, src_folder, uid = resolved
 
-        # Parse destination: ACC/FOLDER
-        dst_parts = dst.split("/", 1)
-        if len(dst_parts) != 2:
-            _error(f"Неверный формат назначения: {dst}. Ожидается: аккаунт/папка")
+        # Parse destination: /ACC/FOLDER
+        if not dst.startswith("/"):
+            _error(f"Путь должен начинаться с /: {dst}")
+            errors += 1
+            continue
+        dst_parts = dst.lstrip("/").split("/", 1)
+        if len(dst_parts) != 2 or not dst_parts[0]:
+            _error(f"Неверный формат назначения: {dst}. Ожидается: /аккаунт/папка")
             errors += 1
             continue
 
@@ -561,26 +632,103 @@ def _cmd_mv(config, connections, positional, output):
     return 1 if errors and not moved else 0
 
 
+def _cmd_cp(config, connections, positional, output):
+    """Copy messages: tep cp /ACC/#UID /ACC/FOLDER [/ACC/#UID /ACC/FOLDER ...]"""
+    if len(positional) < 2:
+        _error("Использование: tep cp /аккаунт/UID /аккаунт/папка [...]")
+        return 1
+
+    if len(positional) % 2 != 0:
+        _error("Каждому письму должна соответствовать папка назначения")
+        return 1
+
+    copied = 0
+    errors = 0
+
+    for i in range(0, len(positional), 2):
+        src = positional[i]
+        dst = positional[i + 1]
+
+        resolved = _resolve_uid_path(config, connections, src)
+        if not resolved:
+            errors += 1
+            continue
+        src_account_id, src_folder, uid = resolved
+
+        if not dst.startswith("/"):
+            _error(f"Путь должен начинаться с /: {dst}")
+            errors += 1
+            continue
+        dst_parts = dst.lstrip("/").split("/", 1)
+        if len(dst_parts) != 2 or not dst_parts[0]:
+            _error(f"Неверный формат назначения: {dst}. Ожидается: /аккаунт/папка")
+            errors += 1
+            continue
+
+        dst_account_id = _resolve_account(config, dst_parts[0])
+        if dst_account_id is None:
+            _error(f"Аккаунт не найден: {dst_parts[0]}")
+            errors += 1
+            continue
+
+        if src_account_id != dst_account_id:
+            _error(f"Копирование между аккаунтами не поддерживается")
+            errors += 1
+            continue
+
+        target_folder = _resolve_folder(config, connections, dst_account_id, dst_parts[1])
+        if target_folder is None:
+            _error(f"Папка не найдена: {dst_parts[1]}")
+            errors += 1
+            continue
+
+        client = connections.get(src_account_id)
+        if not client:
+            _error("Нет подключения")
+            errors += 1
+            continue
+
+        err = client.copy_message(src_folder, uid, target_folder)
+        if err:
+            _error(f"Ошибка копирования #{uid}: {err}")
+            errors += 1
+        else:
+            copied += 1
+
+    if output == "json":
+        print(json.dumps({"copied": copied, "errors": errors}, ensure_ascii=False))
+    else:
+        print(f"Скопировано: {copied}" + (f", ошибок: {errors}" if errors else ""))
+    return 1 if errors and not copied else 0
+
+
 def _find_message_folder(client: ImapClient, uid: str) -> str | None:
     from tep.services.resolve import find_message_folder
     return find_message_folder(client, uid)
 
 
-def _cmd_save(config, connections, positional):
-    """Save message or attachments."""
+def _cmd_export(config, connections, positional):
+    """Export message or attachments to disk."""
     if not positional:
-        _error("Использование: tep save аккаунт/UID [имя] или tep save аккаунт/UID/маска [путь]")
+        _error("Использование: tep export /аккаунт/папка/#UID [имя]\n"
+               "             или tep export /аккаунт/папка/#UID/маска [путь]")
         return 1
 
     path = positional[0]
     dest = positional[1] if len(positional) > 1 else ""
 
-    # Check if path contains attachment mask: 1/#UID/* or 1/#UID/*.pdf
+    # Detect attachment selector at the end of the path:
+    #   /N/folder/#UID/*.pdf   — wildcard mask
+    #   /N/folder/#UID/file.pdf — exact filename
+    # An attachment selector is the last segment if it doesn't start with '#'
+    # and a '#UID' segment appears earlier in the path.
     parts = path.split("/")
     att_mask = None
-    if len(parts) >= 3 and ("*" in parts[-1] or "?" in parts[-1]):
-        att_mask = parts[-1]
-        path = "/".join(parts[:-1])
+    if len(parts) >= 4 and not parts[-1].startswith("#"):
+        # Look for a '#UID' segment earlier
+        if any(p.startswith("#") for p in parts[:-1]):
+            att_mask = parts[-1]
+            path = "/".join(parts[:-1])
 
     # Resolve message
     resolved = _resolve_uid_path(config, connections, path)
@@ -618,9 +766,9 @@ def _cmd_save(config, connections, positional):
     else:
         # Save message as .eml
         if not dest:
+            from tep.utils import message_eml_filename
             parsed = parse_message(msg)
-            safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in parsed.subject)[:50]
-            dest = f"{safe}.eml"
+            dest = message_eml_filename(uid, parsed.subject)
         if not dest.endswith(".eml") and "." not in dest.rsplit("/", 1)[-1]:
             dest += ".eml"
 
@@ -631,9 +779,9 @@ def _cmd_save(config, connections, positional):
 
 
 def _cmd_grep(config, connections, positional, page, page_size, output, preview):
-    """Search messages: tep grep "query" [account/folder]"""
+    """Search messages: tep grep "query" [/account/folder]"""
     if not positional:
-        _error('Использование: tep grep "текст" [аккаунт[/папка]]')
+        _error('Использование: tep grep "текст" [/аккаунт[/папка]]')
         return 1
 
     import hashlib
@@ -645,7 +793,13 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
     # Build search scope: list of (account_id, folder_raw, account_name)
     targets = []
     if scope:
-        parts = scope.split("/", 1)
+        if not scope.startswith("/"):
+            _error(f"Путь должен начинаться с /: {scope}")
+            return 1
+        parts = scope.lstrip("/").split("/", 1)
+        if not parts or not parts[0]:
+            _error("Не указан аккаунт")
+            return 1
         account_id = _resolve_account(config, parts[0])
         if account_id is None:
             _error(f"Аккаунт не найден: {parts[0]}")
@@ -739,7 +893,10 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
     if output == "json":
         items = []
         for i, r in enumerate(page_results):
+            client = connections.get(r["account_id"])
+            path = _message_path(config, client, r["account_id"], r["folder"], r["uid"])
             item = {
+                "path": path,
                 "uid": f"#{r['uid']}",
                 "account_id": r["account_id"],
                 "account_name": r["account_name"],
@@ -758,9 +915,11 @@ def _cmd_grep(config, connections, positional, page, page_size, output, preview)
         from tep.utils import format_date_list, sanitize
         print(f'Поиск "{query}": найдено {total} (стр. {page} из {total_pages})')
         for r in page_results:
+            client = connections.get(r["account_id"])
+            path = _message_path(config, client, r["account_id"], r["folder"], r["uid"])
             mark = "*" if r["unread"] else " "
             flag = "!" if r["flagged"] else ""
-            print(f"#{r['uid']}{mark}{flag}{sanitize(r['subject'])}")
+            print(f"{path}{mark}{flag}{sanitize(r['subject'])}")
             print(f"   {format_date_list(r['date'])}  {sanitize(r['sender'])}  [{r['account_name']}]")
     return 0
 

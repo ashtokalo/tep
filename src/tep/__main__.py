@@ -7,7 +7,7 @@ from tep import __version__
 from tep.config import Config, get_cache_dir
 
 # CLI commands that trigger non-interactive mode
-CLI_COMMANDS = {"ls", "cat", "rm", "mv", "save", "grep"}
+CLI_COMMANDS = {"ls", "cat", "rm", "mv", "cp", "export", "grep"}
 
 
 def setup_logging():
@@ -26,8 +26,8 @@ def main():
 
     args = sys.argv[1:]
 
-    # Extract global options before command
-    fmt = "text"
+    # Extract global options before command (json is default for CLI)
+    fmt = "json"
     remaining = []
     i = 0
     while i < len(args):
@@ -52,8 +52,8 @@ def main():
     if remaining[0] in CLI_COMMANDS:
         return _cli(remaining, fmt)
 
-    # Not a CLI command — treat as path for interactive mode: tep 1, tep 1/Входящие
-    if remaining[0][0].isdigit() or remaining[0][0] == "/":
+    # Not a CLI command — treat as path for interactive mode: tep /1, tep /1/Входящие
+    if remaining[0].startswith("/"):
         return _interactive(remaining[0])
 
     _print_help()
@@ -100,30 +100,31 @@ def _cli(args, fmt="text"):
 def _print_help():
     print(f"""tep {__version__} — TUI email client
 
-Интерактивный режим:
-  tep                       запуск TUI
-  tep 1                     сразу войти в аккаунт 1
-  tep 1/Входящие            сразу войти во Входящие аккаунта 1
-  tep 0                     сразу к новым письмам
+Интерактивный режим (пути начинаются с /):
+  tep                        запуск TUI
+  tep /1                     сразу войти в аккаунт 1
+  tep /1/Входящие            сразу войти во Входящие аккаунта 1
+  tep /0                     сразу к новым письмам
 
-Командная строка (# — IMAP UID письма):
-  tep ls                       список аккаунтов
-  tep ls 1                     список папок аккаунта 1
-  tep ls 1/Входящие            список писем в папке
-  tep ls 0                     новые письма со всех аккаунтов
-  tep cat 1/#12345             показать письмо по UID
-  tep cat 1/Входящие/0         показать первое письмо на странице
-  tep rm 1/#12345 [...]        удалить письма по UID
-  tep mv 1/#12345 1/Архив      переместить письмо в папку
-  tep save 1/#12345 [имя]      сохранить письмо как .eml
-  tep save 1/#12345/* [путь]   сохранить все вложения
-  tep save 1/#12345/*.pdf .    сохранить вложения по маске
-  tep grep "текст"             поиск по всем аккаунтам
-  tep grep "текст" 1           поиск в аккаунте 1 (все папки)
-  tep grep "текст" 1/Входящие  поиск в конкретной папке
+Командная строка (# — IMAP UID письма; путь всегда с /):
+  tep ls                        список аккаунтов
+  tep ls /1                     список папок аккаунта 1
+  tep ls /1/Входящие            список писем в папке
+  tep ls /0                     новые письма со всех аккаунтов
+  tep cat /1/#12345             показать письмо по UID
+  tep cat /1/Входящие/0         показать первое письмо на странице
+  tep rm /1/#12345 [...]        удалить письма по UID
+  tep mv /1/#12345 /1/Архив     переместить письмо в папку
+  tep cp /1/#12345 /1/Архив     скопировать письмо в папку
+  tep export /1/#12345 [имя]    сохранить письмо как .eml
+  tep export /1/#12345/* [путь] сохранить все вложения
+  tep export /1/#12345/*.pdf .  сохранить вложения по маске
+  tep grep "текст"              поиск по всем аккаунтам
+  tep grep "текст" /1           поиск в аккаунте 1 (все папки)
+  tep grep "текст" /1/Входящие  поиск в конкретной папке
 
 Глобальные опции:
-  -f, --format text|json    формат вывода (по умолчанию text)
+  -f, --format json|text    формат вывода (по умолчанию json)
   --version                 версия
   --help                    эта справка
 

@@ -48,6 +48,15 @@ def truncate(text: str, width: int) -> str:
     return text[: width - 1] + "…"
 
 
+def message_eml_filename(uid: str, subject: str) -> str:
+    """Build a safe filename for exporting a message as .eml.
+    Always prefixed with UID so messages with identical subjects don't overwrite."""
+    safe = "".join(c if c.isalnum() or c in " -_." else "_"
+                   for c in (subject or "message"))[:50].strip() or "message"
+    uid_prefix = (uid or "").strip() or "msg"
+    return f"{uid_prefix}-{safe}.eml"
+
+
 def format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
         return f"{size_bytes} B"

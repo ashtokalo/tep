@@ -128,6 +128,20 @@ def _has_attachments(bodystructure: str) -> bool:
     return False
 
 
+def _is_high_priority(msg) -> bool:
+    """Check if email headers indicate high priority/importance."""
+    xpr = (msg.get("X-Priority", "") or "").strip().lower()
+    if xpr.startswith("1") or xpr.startswith("2"):
+        return True
+    importance = (msg.get("Importance", "") or "").strip().lower()
+    if importance == "high":
+        return True
+    priority = (msg.get("Priority", "") or "").strip().lower()
+    if priority == "urgent":
+        return True
+    return False
+
+
 def _find_text_part(bodystructure: str) -> tuple[str, str, str, str]:
     """Parse BODYSTRUCTURE response to find the text/plain (or text/html) part.
     Returns (part_number, charset, transfer_encoding, content_type).
@@ -411,7 +425,9 @@ class ImapClient:
         self.select_folder(folder_name)
         try:
             uid_str = b",".join(uids)
-            fetch_parts = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)"
+            fetch_parts = ("(UID FLAGS BODY.PEEK[HEADER.FIELDS "
+                           "(FROM SUBJECT DATE X-PRIORITY IMPORTANCE PRIORITY)] "
+                           "RFC822.SIZE)")
             status, data = self._conn.uid("fetch", uid_str, fetch_parts)
             if status != "OK" or not data:
                 return []
@@ -445,6 +461,10 @@ class ImapClient:
                         subject = _decode_header(msg.get("Subject", "(без темы)"))
                         date = msg.get("Date", "")
 
+                        # High-priority headers also count as flagged
+                        if not flagged and _is_high_priority(msg):
+                            flagged = True
+
                         messages.append(MessageInfo(uid, sender, subject, date, unread, flagged, size))
                     except Exception as e:
                         logger.warning("Failed to parse message header: %s", e)
@@ -470,27 +490,42 @@ class ImapClient:
 
     def fetch_extra_info(self, folder_name: str, uids: list[bytes],
                          with_preview: bool = False) -> dict[str, dict]:
-        """Fetch extra info for UIDs. Returns {uid: {"preview": str, "has_attachments": bool}}.
-        Uses BODYSTRUCTURE; if with_preview, also fetches text body."""
+        """Fetch extra info for UIDs. Returns {uid: {"preview": str, "has_attachments": bool, "high_priority": bool}}.
+        Uses BODYSTRUCTURE + priority headers; if with_preview, also fetches text body."""
         if not uids:
             return {}
         self.select_folder(folder_name)
         result = {}
         for uid in uids:
             uid_str = uid.decode() if isinstance(uid, bytes) else uid
-            info = {"preview": "", "has_attachments": False}
+            info = {"preview": "", "has_attachments": False, "high_priority": False}
             try:
-                # Always fetch BODYSTRUCTURE
-                status, data = self._conn.uid("fetch", uid, "(BODYSTRUCTURE)")
+                # Fetch BODYSTRUCTURE + priority headers in one round-trip
+                fetch_arg = ("(BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
+                             "(X-PRIORITY IMPORTANCE PRIORITY)])")
+                status, data = self._conn.uid("fetch", uid, fetch_arg)
                 if status == "OK" and data:
                     bs_raw = ""
+                    headers_raw = b""
                     for item in data:
                         if isinstance(item, tuple):
-                            bs_raw = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
+                            meta = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
+                            bs_raw += meta
+                            if len(item) >= 2 and isinstance(item[1], bytes):
+                                headers_raw += item[1]
                         elif isinstance(item, bytes):
                             bs_raw += item.decode("utf-8", errors="replace")
 
                     info["has_attachments"] = _has_attachments(bs_raw)
+
+                    # Parse priority headers
+                    if headers_raw.strip():
+                        try:
+                            hmsg = email.message_from_bytes(headers_raw)
+                            if _is_high_priority(hmsg):
+                                info["high_priority"] = True
+                        except Exception:
+                            pass
 
                     if with_preview:
                         part_num, charset, transfer_enc, content_type = _find_text_part(bs_raw)
@@ -685,6 +720,32 @@ class ImapClient:
             pass
         return moved, errors
 
+    def copy_message(self, folder_name: str, uid: str, target: str) -> str | None:
+        """Copy a single message to another folder. Returns error or None."""
+        self.select_folder(folder_name)
+        try:
+            quoted = f'"{target}"' if " " in target else target
+            self._conn.uid("copy", uid, quoted)
+            return None
+        except Exception as e:
+            logger.error("Failed to copy message %s: %s", uid, e)
+            return f"Ошибка копирования: {e}"
+
+    def copy_batch(self, folder_name: str, uids: list[str], target: str) -> tuple[int, int]:
+        """Copy multiple messages. Returns (copied_count, error_count)."""
+        self.select_folder(folder_name)
+        copied = 0
+        errors = 0
+        quoted = f'"{target}"' if " " in target else target
+        for uid in uids:
+            try:
+                self._conn.uid("copy", uid, quoted)
+                copied += 1
+            except Exception as e:
+                logger.error("Failed to copy uid %s: %s", uid, e)
+                errors += 1
+        return copied, errors
+
     def search_unseen(self, folder_name: str) -> list[bytes]:
         """Search for UNSEEN messages in folder. Returns UIDs."""
         self.select_folder(folder_name)
@@ -696,7 +757,8 @@ class ImapClient:
             logger.error("Failed to search unseen: %s", e)
         return []
 
-    def append_to_sent(self, message_bytes: bytes) -> str | None:
+    def append_to_sent(self, message_bytes: bytes,
+                       flagged: bool = False) -> str | None:
         """Save sent message to Sent folder via IMAP APPEND. Returns error or None."""
         self._check_connection()
         if not self._conn:
@@ -720,7 +782,8 @@ class ImapClient:
 
             import time as _time
             quoted = f'"{sent_folder}"' if " " in sent_folder else sent_folder
-            self._conn.append(quoted, "\\Seen",
+            flags = "\\Seen \\Flagged" if flagged else "\\Seen"
+            self._conn.append(quoted, flags,
                             imaplib.Time2Internaldate(_time.time()),
                             message_bytes)
             return None
@@ -729,7 +792,8 @@ class ImapClient:
             return f"Ошибка сохранения в Отправленные: {e}"
 
 
-    def append_to_drafts(self, message_bytes: bytes) -> str | None:
+    def append_to_drafts(self, message_bytes: bytes,
+                         flagged: bool = False) -> str | None:
         """Save draft to Drafts folder via IMAP APPEND. Returns error or None."""
         self._check_connection()
         if not self._conn:
@@ -751,7 +815,8 @@ class ImapClient:
 
             import time as _time
             quoted = f'"{drafts_folder}"' if " " in drafts_folder else drafts_folder
-            self._conn.append(quoted, "\\Draft",
+            flags = "\\Draft \\Flagged" if flagged else "\\Draft"
+            self._conn.append(quoted, flags,
                             imaplib.Time2Internaldate(_time.time()),
                             message_bytes)
             return None

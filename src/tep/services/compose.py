@@ -73,23 +73,63 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
                         attachments: list[tuple[str, bytes]] | None = None,
                         priority: bool = False,
                         read_receipt: bool = False,
+                        skip_input: bool = False,
+                        is_draft: bool = False,
                         ) -> dict | None:
     """Full interactive compose flow.
+
+    skip_input=True: skip header/body input, jump straight to preview menu
+                     (use existing values; user can edit via menu).
+    is_draft=True:   menu shows "Сохранить" instead of "Сохранить в черновики".
 
     Returns: {"to": [str], "cc": [str], "bcc": [str], "subject": str,
               "body": str, "attachments": [(filename, bytes), ...],
               "priority": bool, "read_receipt": bool, "draft": bool}
     or None on cancel.
     """
-    from tep.input import read_input_cooked
     from tep.display import writeln
     from tep.utils import bold
 
     if attachments is None:
         attachments = []
 
-    # Step 1: input headers
-    writeln(bold("--- Новое письмо ---"))
+    if skip_input:
+        # Use values as-is; user can edit anything via preview menu
+        to_addrs = _split_addrs(to)
+        cc_addrs = _split_addrs(cc)
+        bcc_addrs = _split_addrs(bcc)
+        body_text = body
+    else:
+        # Step 1: input headers
+        writeln(bold("--- Новое письмо ---"))
+        fields = _input_fields(to, cc, bcc, subject)
+        if fields is None:
+            return None
+        to_addrs = fields["to"]
+        cc_addrs = fields["cc"]
+        bcc_addrs = fields["bcc"]
+        subject = fields["subject"]
+
+        # Step 2: edit body
+        body_text = _edit_body(config, body)
+        if body_text is None:
+            return None
+
+    # Step 3: preview + menu
+    return _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject,
+                         body_text, attachments, priority, read_receipt,
+                         is_draft=is_draft)
+
+
+def _split_addrs(text: str) -> list[str]:
+    return [a.strip() for a in (text or "").split(",") if a.strip()]
+
+
+def _input_fields(to: str = "", cc: str = "", bcc: str = "",
+                  subject: str = "") -> dict | None:
+    """Run the To/Cc/Bcc/Subject input pass. Returns dict with parsed fields
+    (to/cc/bcc as list[str], subject as str) or None on cancel."""
+    from tep.input import read_input_cooked
 
     to = _input_emails("Кому: ", to, required=True)
     if to is None:
@@ -109,18 +149,12 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
     if subj_input:
         subject = subj_input
 
-    to_addrs = [a.strip() for a in to.split(",") if a.strip()]
-    cc_addrs = [a.strip() for a in cc.split(",") if a.strip()]
-    bcc_addrs = [a.strip() for a in bcc.split(",") if a.strip()]
-
-    # Step 2: edit body
-    body_text = _edit_body(config, body)
-    if body_text is None:
-        return None
-
-    # Step 3: preview + menu
-    return _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject,
-                         body_text, attachments, priority, read_receipt)
+    return {
+        "to": _split_addrs(to),
+        "cc": _split_addrs(cc),
+        "bcc": _split_addrs(bcc),
+        "subject": subject,
+    }
 
 
 def _edit_body(config: Config, prefill: str = "") -> str | None:
@@ -143,7 +177,8 @@ def _edit_body(config: Config, prefill: str = "") -> str | None:
 
 
 def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
-                  attachments, priority, read_receipt) -> dict | None:
+                  attachments, priority, read_receipt,
+                  is_draft: bool = False) -> dict | None:
     """Show message preview with action menu."""
     from tep.input import read_key
     from tep.display import writeln, render_list_items, render_hint
@@ -183,6 +218,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
 
         items.append("Отправить"); send_idx = idx; idx += 1
         items.append("Редактировать текст"); edit_idx = idx; idx += 1
+        items.append("Редактировать поля"); edit_fields_idx = idx; idx += 1
         items.append("Добавить вложение"); add_att_idx = idx; idx += 1
         if attachments:
             items.append("Удалить вложение"); rm_att_idx = idx; idx += 1
@@ -190,7 +226,8 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             rm_att_idx = -1
         items.append(f"Важно: {green('да') if priority else 'нет'}"); prio_idx = idx; idx += 1
         items.append(f"Подтверждение: {green('да') if read_receipt else 'нет'}"); rcpt_idx = idx; idx += 1
-        items.append("Сохранить в черновики"); draft_idx = idx; idx += 1
+        items.append("Сохранить" if is_draft else "Сохранить в черновики")
+        draft_idx = idx; idx += 1
 
         render_list_items(items)
         render_hint("q-отмена")
@@ -220,6 +257,20 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             new_body = _edit_body(config, body)
             if new_body is not None:
                 body = new_body
+            continue
+
+        if choice == edit_fields_idx:
+            fields = _input_fields(
+                ", ".join(to_addrs),
+                ", ".join(cc_addrs),
+                ", ".join(bcc_addrs),
+                subject,
+            )
+            if fields is not None:
+                to_addrs = fields["to"]
+                cc_addrs = fields["cc"]
+                bcc_addrs = fields["bcc"]
+                subject = fields["subject"]
             continue
 
         if choice == add_att_idx:
@@ -327,8 +378,10 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid()
     if result.get("priority"):
-        msg["X-Priority"] = "1"
-        msg["Importance"] = "high"
+        msg["X-Priority"] = "1 (Highest)"
+        msg["X-MSMail-Priority"] = "High"
+        msg["Importance"] = "High"
+        msg["Priority"] = "urgent"
     if result.get("read_receipt"):
         msg["Disposition-Notification-To"] = config_account["login"]
     msg.attach(MIMEText(result.get("body", ""), "plain", "utf-8"))
@@ -349,7 +402,8 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
     if not imap_client:
         return "Нет подключения к IMAP"
 
-    return imap_client.append_to_drafts(msg.as_bytes())
+    return imap_client.append_to_drafts(msg.as_bytes(),
+                                         flagged=bool(result.get("priority")))
 
 
 def send_message(config_account: dict, imap_client,

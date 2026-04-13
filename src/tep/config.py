@@ -8,16 +8,17 @@ from pathlib import Path
 
 DEFAULT_ALIASES = {
     "delete": ["del", "удалить"],
-    "answer": ["r", "ответить"],
-    "answer-all": ["aa", "всем"],
+    "reply": ["ответить"],
+    "reply-all": ["всем"],
     "forward": ["переслать"],
-    "save": ["сохранить"],
+    "export": ["сохранить"],
     "move": ["mv", "переместить"],
+    "copy": ["cp", "копировать", "скопировать"],
     "compose": ["написать", "new"],
     "quit": ["exit", "выход"],
     "help": ["помощь"],
-    "menu": ["меню"],
-    "find": ["поиск", "search"],
+    "top": ["меню"],
+    "grep": ["поиск", "search", "find"],
     "cd": ["перейти", "go"],
 }
 

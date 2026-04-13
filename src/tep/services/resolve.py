@@ -42,6 +42,80 @@ def resolve_folder(client: ImapClient, name_or_idx: str) -> str | None:
     return None
 
 
+def resolve_folder_path(config: Config, connections: dict, path: str,
+                        cur_account_id: int | None = None,
+                        cur_folder_name: str | None = None,
+                        ) -> tuple[int, str, str] | tuple[None, str, None]:
+    """Resolve a path string to (account_id, folder_raw_name, folder_display_name).
+
+    Absolute paths start with '/', relative paths start with '..'.
+    On error returns (None, error_message, None).
+
+    Examples (current = account_id=A, folder='Inbox'):
+      '/1/Архив'         → (acc1_id, 'Архив_raw', 'Архив')
+      '../Архив'         → (A, 'Архив_raw', 'Архив')         # up to account, then Архив
+      '../../1/Spam'     → (acc1_id, 'Spam_raw', 'Spam')      # up to root, then /1/Spam
+    """
+    path = path.strip()
+    if not path:
+        return None, "Пустой путь", None
+
+    if path.startswith("/"):
+        rest = path.lstrip("/")
+        parts = [p for p in rest.split("/") if p]
+    elif path.startswith(".."):
+        # Build current absolute path components, then apply ..
+        cur_parts: list[str] = []
+        if cur_account_id is not None:
+            idx = _account_index(config, cur_account_id)
+            if idx:
+                cur_parts.append(str(idx))
+                if cur_folder_name:
+                    cur_parts.append(cur_folder_name)
+        rel_parts = path.split("/")
+        i = 0
+        while i < len(rel_parts) and rel_parts[i] == "..":
+            if cur_parts:
+                cur_parts.pop()
+            i += 1
+        cur_parts.extend(p for p in rel_parts[i:] if p)
+        parts = cur_parts
+    else:
+        return None, f"Путь должен начинаться с / или ..: {path}", None
+
+    if len(parts) < 2:
+        return None, f"Не указана папка: {path}", None
+
+    account_id = resolve_account(config, parts[0])
+    if account_id is None:
+        return None, f"Аккаунт не найден: {parts[0]}", None
+
+    client = connections.get(account_id)
+    if not client:
+        return None, "Нет подключения к аккаунту", None
+
+    folder_query = "/".join(parts[1:])
+    folder_raw = resolve_folder(client, folder_query)
+    if folder_raw is None:
+        return None, f"Папка не найдена: {folder_query}", None
+
+    # Get display name
+    folder_display = folder_query
+    for f in client.get_folders():
+        if f.raw_name == folder_raw:
+            folder_display = f.name
+            break
+
+    return account_id, folder_raw, folder_display
+
+
+def _account_index(config: Config, account_id: int) -> int:
+    for i, acc in enumerate(config.accounts):
+        if acc.get("id") == account_id:
+            return i + 1
+    return 0
+
+
 def find_message_folder(client: ImapClient, uid: str) -> str | None:
     """Find which folder contains a message UID. Tries INBOX first."""
     for folder_name in ("INBOX",):

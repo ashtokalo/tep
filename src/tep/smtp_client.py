@@ -40,8 +40,10 @@ class SmtpClient:
             msg["Date"] = formatdate(localtime=True)
             msg["Message-ID"] = make_msgid()
             if priority:
-                msg["X-Priority"] = "1"
-                msg["Importance"] = "high"
+                msg["X-Priority"] = "1 (Highest)"
+                msg["X-MSMail-Priority"] = "High"
+                msg["Importance"] = "High"
+                msg["Priority"] = "urgent"
             if read_receipt:
                 msg["Disposition-Notification-To"] = from_addr
             msg.attach(MIMEText(body, "plain", "utf-8"))
@@ -99,9 +101,9 @@ class SmtpClient:
         )
         if err:
             return err
-        # Save to Sent folder via IMAP
+        # Save to Sent folder via IMAP (mark as flagged when high-priority)
         if imap_client and msg_bytes:
-            save_err = imap_client.append_to_sent(msg_bytes)
+            save_err = imap_client.append_to_sent(msg_bytes, flagged=priority)
             if save_err:
                 logger.warning("Sent but failed to save: %s", save_err)
         return None

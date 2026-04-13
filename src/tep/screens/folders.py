@@ -127,10 +127,10 @@ class FoldersScreen(Screen):
         cmd = parts[0].lower() if parts else ""
         args = parts[1].strip() if len(parts) > 1 else ""
 
-        alias_map = {"search": "find", "поиск": "find"}
+        alias_map = {"search": "grep", "поиск": "grep", "find": "grep"}
         cmd = alias_map.get(cmd, cmd)
 
-        if cmd == "find" and args:
+        if cmd == "grep" and args:
             # Search across all folders in this account
             from tep.screens.messages import SearchResultsScreen
             return ScreenResult.push(SearchResultsScreen(
@@ -141,4 +141,4 @@ class FoldersScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  /-поиск  h-помощь"
+        return "q-назад  j/k-листать  g-поиск  h-помощь"
