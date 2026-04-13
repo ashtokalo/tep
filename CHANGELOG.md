@@ -4,6 +4,29 @@ All notable changes to tep are documented in this file.
 
 ## [0.2.0] - 2026-04-12
 
+### Service layer
+- New `tep/services/` package — UI-independent business logic
+- `encoding.py` — unified charset decoding: `decode_bytes()`, `decode_header()`, `decode_payload()`, replaces 4 duplicate fallback chains across imap_client and mime_handler
+- `compose.py` — email composition: `open_editor_and_parse()`, `send_message()`, `build_reply()`, `build_forward()`, `parse_email_content()`, replaces 3 duplicate editor+parse+send blocks
+- `resolve.py` — path resolution: `resolve_account()`, `resolve_folder()`, `find_message_folder()`, shared by CLI and TUI
+- `folders.py` — folder cache management: `dicts_to_folders()`, `folders_to_dicts()`, `get_folders_cached()`, replaces 3 duplicate dict↔FolderInfo conversions
+- `messages.py` — message list service: `fetch_page()` with headers + extra info, replaces duplicated fetch pattern
+
+### ImapClient batch operations
+- `delete_batch(folder, uids)` — batch delete with single EXPUNGE
+- `move_batch(folder, uids, target)` — batch move with single EXPUNGE
+- `search_unseen(folder)` — search UNSEEN messages
+- Eliminates all direct `client._conn` access from screens and CLI (7 occurrences removed)
+
+### Unit tests
+- 71 tests across 5 test modules, all passing
+- `tests/test_encoding.py` — 17 tests: charset decoding, corrupted bytes, RFC 2047, fallback chains
+- `tests/test_compose.py` — 15 tests: email parsing, reply/forward building, edge cases
+- `tests/test_resolve.py` — 15 tests: account/folder resolution by index/name/case
+- `tests/test_folders.py` — 9 tests: cache roundtrip, IMAP fallback, no-client scenarios
+- `tests/test_messages.py` — 15 tests: pagination, preview, attachments, empty pages
+- `make test` target added to Makefile
+
 ### CLI interface (non-interactive mode)
 - New command `tep ls` — list accounts, folders, messages with pagination
 - New command `tep cat` — display message by UID or page index

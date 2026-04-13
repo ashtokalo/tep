@@ -261,43 +261,18 @@ class ReaderScreen(Screen):
     def _handle_reply(self, reply_all: bool = False) -> ScreenResult:
         if not self._parsed:
             return ScreenResult.none()
-        p = self._parsed
-
-        to = p.from_addr
-        cc = ""
-        if reply_all and p.cc_addr:
-            cc = p.cc_addr
-
-        subject = p.subject
-        if not subject.lower().startswith("re:"):
-            subject = f"Re: {subject}"
-
-        # Quote body
-        quoted = "\n".join(f"> {line}" for line in (p.text_body or "").splitlines())
-        body = f"\n\n{format_date_full(p.date)}, {p.from_addr}:\n{quoted}"
-
-        return self._compose_and_send(to, cc, subject, body)
+        from tep.services.compose import build_reply
+        r = build_reply(self._parsed, reply_all)
+        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"])
 
     def _handle_forward(self) -> ScreenResult:
         if not self._parsed:
             return ScreenResult.none()
-        p = self._parsed
-        subject = p.subject
-        if not subject.lower().startswith("fwd:"):
-            subject = f"Fwd: {subject}"
-
-        body = (
-            f"\n\n---------- Пересланное сообщение ----------\n"
-            f"От: {p.from_addr}\n"
-            f"Дата: {format_date_full(p.date)}\n"
-            f"Тема: {p.subject}\n"
-            f"Кому: {p.to_addr}\n\n"
-            f"{p.text_body or ''}"
-        )
-        return self._compose_and_send("", "", subject, body)
+        from tep.services.compose import build_forward
+        r = build_forward(self._parsed)
+        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"])
 
     def _handle_compose(self) -> ScreenResult:
-        """Compose new message."""
         return self._compose_and_send("", "", "", "\n")
 
     def _handle_save(self, path: str = "") -> ScreenResult:
@@ -351,56 +326,26 @@ class ReaderScreen(Screen):
 
     def _compose_and_send(self, to: str, cc: str, subject: str, body: str) -> ScreenResult:
         """Open editor, then send."""
+        from tep.services.compose import open_editor_and_parse, send_message
         acc = self.config.get_account(self.account_id)
         if not acc:
             return ScreenResult.none()
 
-        content = f"To: {to}\nCc: {cc}\nSubject: {subject}\n\n{body}"
-
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".eml", delete=False,
-                                         encoding="utf-8") as f:
-            f.write(content)
-            tmp = f.name
-
-        editor = self.config.get_editor()
-        # Temporarily restore terminal for editor
-        os.system(f"{editor} {tmp}")
-
-        try:
-            with open(tmp, "r", encoding="utf-8") as f:
-                edited = f.read()
-            os.unlink(tmp)
-        except Exception:
-            return ScreenResult.none()
-
-        # Parse edited content
-        header_part, _, body_part = edited.partition("\n\n")
-        headers = {}
-        for line in header_part.splitlines():
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip()] = v.strip()
-
-        to_addrs = [a.strip() for a in headers.get("To", "").split(",") if a.strip()]
-        cc_addrs = [a.strip() for a in headers.get("Cc", "").split(",") if a.strip()]
-        subj = headers.get("Subject", subject)
-
-        if not to_addrs:
+        parsed = open_editor_and_parse(self.config, to, cc, subject, body)
+        if not parsed:
             writeln(red("Нет получателя, отправка отменена"))
             return ScreenResult.none()
 
         if confirm("Отправить? (y/n)"):
-            from tep.smtp_client import SmtpClient
-            smtp = SmtpClient()
             imap = self.connections.get(self.account_id)
-            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subj, body_part)
+            err = send_message(acc, imap, parsed["to"], parsed["cc"],
+                             parsed["subject"], parsed["body"])
             if err:
                 writeln(red(err))
             else:
                 writeln("Отправлено!")
         else:
             writeln("Отменено.")
-
         return ScreenResult.none()
 
     def _fetch_by_index(self, idx: int) -> MessageInfo | None:
@@ -547,24 +492,12 @@ class _BulkMovePicker(Screen):
                 if not client:
                     return ScreenResult.quit()
 
-                # Select folder once, move all
-                client.select_folder(self.folder_raw)
-                moved = 0
+                uids = [msg.uid for msg, _ in sorted(self.messages, key=lambda x: x[1], reverse=True)]
+                moved, _ = client.move_batch(self.folder_raw, uids, target.raw_name)
+                # Remove moved UIDs from local list
                 for msg, abs_idx in sorted(self.messages, key=lambda x: x[1], reverse=True):
-                    try:
-                        quoted = f'"{target.raw_name}"' if " " in target.raw_name else target.raw_name
-                        client._conn.uid("copy", msg.uid, quoted)
-                        client._conn.uid("store", msg.uid, "+FLAGS", "(\\Deleted)")
-                        moved += 1
-                        if 0 <= abs_idx < len(self.all_uids):
-                            self.all_uids.pop(abs_idx)
-                    except Exception as e:
-                        logger.error("Failed to move uid %s: %s", msg.uid, e)
-
-                try:
-                    client._conn.expunge()
-                except Exception:
-                    pass
+                    if 0 <= abs_idx < len(self.all_uids):
+                        self.all_uids.pop(abs_idx)
 
                 writeln(f"Перемещено в {target.name}: {moved}")
                 self.modified = True

@@ -413,67 +413,33 @@ class App:
 
     def _handle_compose(self):
         """Handle compose from any context — find the active account."""
-        # Find account from the nearest screen that has account_id
+        from tep.services.compose import open_editor_and_parse, send_message
+        from tep.input import confirm
+
         account_id = None
         for screen in reversed(self._stack):
             if hasattr(screen, "account_id"):
                 account_id = screen.account_id
                 break
-
         if account_id is None and self.config.accounts:
             account_id = self.config.accounts[0].get("id")
-
         if account_id is None:
             writeln(red("Нет настроенных аккаунтов"))
             return
 
-        # Create a temporary reader-like context for compose
         acc = self.config.get_account(account_id)
         if not acc:
             return
 
-        from tep.screens.reader import ReaderScreen
-        # Use a dummy reader just for compose_and_send
-        import tempfile
-        import os
-
-        content = "To: \nCc: \nSubject: \n\n"
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".eml", delete=False,
-                                         encoding="utf-8") as f:
-            f.write(content)
-            tmp = f.name
-
-        editor = self.config.get_editor()
-        os.system(f"{editor} {tmp}")
-
-        try:
-            with open(tmp, "r", encoding="utf-8") as f:
-                edited = f.read()
-            os.unlink(tmp)
-        except Exception:
-            return
-
-        header_part, _, body_part = edited.partition("\n\n")
-        headers = {}
-        for line in header_part.splitlines():
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip()] = v.strip()
-
-        to_addrs = [a.strip() for a in headers.get("To", "").split(",") if a.strip()]
-        cc_addrs = [a.strip() for a in headers.get("Cc", "").split(",") if a.strip()]
-        subject = headers.get("Subject", "")
-
-        if not to_addrs:
+        parsed = open_editor_and_parse(self.config)
+        if not parsed:
             writeln(red("Нет получателя, отправка отменена"))
             return
 
-        from tep.input import confirm
         if confirm("Отправить? (y/n)"):
-            from tep.smtp_client import SmtpClient
-            smtp = SmtpClient()
             imap = self.connections.get(account_id)
-            err = smtp.send_and_save(acc, imap, to_addrs, cc_addrs, subject, body_part)
+            err = send_message(acc, imap, parsed["to"], parsed["cc"],
+                             parsed["subject"], parsed["body"])
             if err:
                 writeln(red(err))
             else:

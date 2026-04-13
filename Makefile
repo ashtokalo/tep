@@ -15,12 +15,16 @@ DEBDIR = $(BUILDDIR)/deb/$(PACKAGE)_$(VERSION)_$(ARCH)
 all:
 	@echo "Usage:"
 	@echo "  make run       — run the application"
+	@echo "  make test      — run unit tests"
 	@echo "  make deb       — build .deb package"
 	@echo "  make install   — install to system (PREFIX=$(PREFIX))"
 	@echo "  make clean     — remove build artifacts"
 
 run:
 	./tep
+
+test:
+	PYTHONPATH=src python3 -m pytest tests/ -v
 
 deb: clean
 	@echo "Building $(PACKAGE)_$(VERSION)_$(ARCH).deb..."

@@ -141,51 +141,17 @@ def _resolve_path(config: Config, connections: dict, path_str: str):
 
 
 def _resolve_account(config: Config, name_or_idx: str) -> int | None:
-    """Resolve account by index or name. 0 = new messages pseudo-account."""
-    name_or_idx = name_or_idx.strip()
-    # By index (0-based in CLI: 0=new, 1=first account, etc.)
-    try:
-        idx = int(name_or_idx)
-        if idx == 0:
-            return 0  # pseudo-account
-        if 1 <= idx <= len(config.accounts):
-            return config.accounts[idx - 1].get("id", 0)
-        return None
-    except ValueError:
-        pass
-    # By name
-    for acc in config.accounts:
-        if acc.get("name", "").strip().lower() == name_or_idx.lower():
-            return acc.get("id", 0)
-    return None
+    from tep.services.resolve import resolve_account
+    return resolve_account(config, name_or_idx)
 
 
 def _resolve_folder(config: Config, connections: dict, account_id: int,
                     name_or_idx: str) -> str | None:
-    """Resolve folder by index or name."""
-    name_or_idx = name_or_idx.strip()
     client = connections.get(account_id)
     if not client:
         return None
-    folders = client.get_folders()
-    if not folders:
-        return None
-
-    # By index
-    try:
-        idx = int(name_or_idx)
-        if 0 <= idx < len(folders):
-            return folders[idx].raw_name
-        return None
-    except ValueError:
-        pass
-
-    # By display name or raw name (case-insensitive)
-    lower = name_or_idx.lower()
-    for f in folders:
-        if f.name.strip().lower() == lower or f.raw_name.strip().lower() == lower:
-            return f.raw_name
-    return None
+    from tep.services.resolve import resolve_folder
+    return resolve_folder(client, name_or_idx)
 
 
 def _resolve_message(connections: dict, account_id: int, folder_raw: str,
@@ -355,19 +321,15 @@ def _ls_new_messages(config, connections, page, page_size, output, preview=False
         if aid in connections:
             client = connections[aid]
             try:
-                client.select_folder("INBOX")
-                status, data = client._conn.uid("search", None, "UNSEEN")
-                if status == "OK" and data and data[0]:
-                    uids = data[0].split()
-                    if uids:
-                        msgs = client.fetch_headers("INBOX", uids)
-                        # Fetch extra info if needed
-                        extra = {}
-                        if msgs:
-                            extra = client.fetch_extra_info("INBOX", uids, with_preview=preview)
-                        for m in msgs:
-                            info = extra.get(m.uid, {})
-                            all_msgs.append((m, aid, aname, info))
+                uids = client.search_unseen("INBOX")
+                if uids:
+                    msgs = client.fetch_headers("INBOX", uids)
+                    extra = {}
+                    if msgs:
+                        extra = client.fetch_extra_info("INBOX", uids, with_preview=preview)
+                    for m in msgs:
+                        info = extra.get(m.uid, {})
+                        all_msgs.append((m, aid, aname, info))
             except Exception:
                 pass
 
@@ -600,30 +562,8 @@ def _cmd_mv(config, connections, positional, output):
 
 
 def _find_message_folder(client: ImapClient, uid: str) -> str | None:
-    """Find which folder contains a message with given UID. Tries INBOX first."""
-    # Try INBOX first (most common)
-    for folder_name in ("INBOX",):
-        client.select_folder(folder_name)
-        try:
-            status, data = client._conn.uid("search", None, "UID", uid)
-            if status == "OK" and data and data[0]:
-                return folder_name
-        except Exception:
-            pass
-
-    # Search all folders
-    folders = client.get_folders()
-    for f in folders:
-        if f.raw_name == "INBOX":
-            continue
-        try:
-            client.select_folder(f.raw_name)
-            status, data = client._conn.uid("search", None, "UID", uid)
-            if status == "OK" and data and data[0]:
-                return f.raw_name
-        except Exception:
-            pass
-    return None
+    from tep.services.resolve import find_message_folder
+    return find_message_folder(client, uid)
 
 
 def _cmd_save(config, connections, positional):

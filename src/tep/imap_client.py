@@ -13,29 +13,8 @@ logger = logging.getLogger(__name__)
 
 def _decode_header(value: str | None) -> str:
     """Decode RFC 2047 encoded header to UTF-8 string."""
-    if not value:
-        return ""
-    try:
-        parts = email.header.decode_header(value)
-    except Exception:
-        return value
-    result = []
-    for data, charset in parts:
-        if isinstance(data, bytes):
-            # Try declared charset, then common fallbacks
-            for enc in (charset, "utf-8", "cp1251", "koi8-r", "latin-1"):
-                if enc is None:
-                    continue
-                try:
-                    result.append(data.decode(enc))
-                    break
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            else:
-                result.append(data.decode("utf-8", errors="replace"))
-        else:
-            result.append(data)
-    return " ".join(result)
+    from tep.services.encoding import decode_header
+    return decode_header(value)
 
 
 def _parse_folder_name(line: bytes) -> str | None:
@@ -556,22 +535,8 @@ class ImapClient:
             pass
 
         # Step 4: decode charset
-        charset_lower = charset.lower().replace("-", "").replace("_", "")
-        text = ""
-        if charset_lower in ("utf8",):
-            # Trust declared UTF-8 — use replace for occasional corrupted bytes
-            text = raw_body.decode("utf-8", errors="replace")
-        else:
-            # Non-UTF-8: try declared, then UTF-8 strict, then fallbacks
-            for enc in (charset, "utf-8"):
-                try:
-                    text = raw_body.decode(enc)
-                    break
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            if not text:
-                text = raw_body.decode("utf-8", errors="replace")
-
+        from tep.services.encoding import decode_bytes
+        text = decode_bytes(raw_body, charset)
         if not text:
             return ""
 
@@ -681,6 +646,55 @@ class ImapClient:
         except Exception as e:
             logger.error("Failed to move message %s: %s", uid, e)
             return f"Ошибка перемещения: {e}"
+
+    def delete_batch(self, folder_name: str, uids: list[str]) -> tuple[int, int]:
+        """Delete multiple messages. Returns (deleted_count, error_count)."""
+        self.select_folder(folder_name)
+        deleted = 0
+        errors = 0
+        for uid in uids:
+            try:
+                self._conn.uid("store", uid, "+FLAGS", "(\\Deleted)")
+                deleted += 1
+            except Exception as e:
+                logger.error("Failed to delete uid %s: %s", uid, e)
+                errors += 1
+        try:
+            self._conn.expunge()
+        except Exception:
+            pass
+        return deleted, errors
+
+    def move_batch(self, folder_name: str, uids: list[str], target: str) -> tuple[int, int]:
+        """Move multiple messages. Returns (moved_count, error_count)."""
+        self.select_folder(folder_name)
+        moved = 0
+        errors = 0
+        quoted = f'"{target}"' if " " in target else target
+        for uid in uids:
+            try:
+                self._conn.uid("copy", uid, quoted)
+                self._conn.uid("store", uid, "+FLAGS", "(\\Deleted)")
+                moved += 1
+            except Exception as e:
+                logger.error("Failed to move uid %s: %s", uid, e)
+                errors += 1
+        try:
+            self._conn.expunge()
+        except Exception:
+            pass
+        return moved, errors
+
+    def search_unseen(self, folder_name: str) -> list[bytes]:
+        """Search for UNSEEN messages in folder. Returns UIDs."""
+        self.select_folder(folder_name)
+        try:
+            status, data = self._conn.uid("search", None, "UNSEEN")
+            if status == "OK" and data and data[0]:
+                return data[0].split()
+        except Exception as e:
+            logger.error("Failed to search unseen: %s", e)
+        return []
 
     def append_to_sent(self, message_bytes: bytes) -> str | None:
         """Save sent message to Sent folder via IMAP APPEND. Returns error or None."""

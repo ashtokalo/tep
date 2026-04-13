@@ -36,68 +36,21 @@ class ParsedMessage:
 
 def _decode_payload(part: Message) -> str:
     """Decode a message part payload to string."""
+    from tep.services.encoding import decode_payload
     payload = part.get_payload(decode=True)
     if payload is None:
-        # get_payload(decode=True) can return None for some encodings
-        # Fall back to raw payload
         payload = part.get_payload()
         if isinstance(payload, str):
             return payload
-        if isinstance(payload, bytes):
-            pass  # continue to decode below
-        else:
+        if not isinstance(payload, bytes):
             return ""
-    charset = part.get_content_charset() or "utf-8"
-    charset_lower = charset.lower().replace("-", "").replace("_", "")
-
-    # If declared charset is UTF-8, trust it — use errors="replace"
-    # to handle occasional corrupted bytes without falling to wrong encoding
-    if charset_lower in ("utf8",):
-        return payload.decode("utf-8", errors="replace")
-
-    # Non-UTF-8 declared charset: try it first, then UTF-8 strict, then fallbacks
-    for enc in (charset, "utf-8"):
-        try:
-            return payload.decode(enc)
-        except (UnicodeDecodeError, LookupError, AttributeError):
-            continue
-
-    # Last resort fallbacks
-    for enc in ("cp1251", "koi8-r", "iso-8859-5", "latin-1"):
-        try:
-            return payload.decode(enc)
-        except (UnicodeDecodeError, LookupError):
-            continue
-
-    return payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
-    return payload.decode("utf-8", errors="replace")
+    return decode_payload(payload, part.get_content_charset())
 
 
 def _decode_header(value: str | None) -> str:
     """Decode RFC 2047 header."""
-    if not value:
-        return ""
-    import email.header
-    try:
-        parts = email.header.decode_header(value)
-    except Exception:
-        return value
-    result = []
-    for data, charset in parts:
-        if isinstance(data, bytes):
-            for enc in (charset, "utf-8", "cp1251", "koi8-r", "latin-1"):
-                if enc is None:
-                    continue
-                try:
-                    result.append(data.decode(enc))
-                    break
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            else:
-                result.append(data.decode("utf-8", errors="replace"))
-        else:
-            result.append(data)
-    return " ".join(result)
+    from tep.services.encoding import decode_header
+    return decode_header(value)
 
 
 def parse_message(msg: Message) -> ParsedMessage:

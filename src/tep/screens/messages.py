@@ -400,26 +400,13 @@ class MessagesScreen(Screen):
         if not client:
             return ScreenResult.none()
 
-        # Select folder once, then delete all by UID
-        client.select_folder(self.folder_raw)
-        deleted = 0
-        # Delete in reverse order so indices stay valid
+        uids_to_delete = [self._page_messages[i].uid for i in sorted(valid, reverse=True)]
+        deleted, _ = client.delete_batch(self.folder_raw, uids_to_delete)
+        # Remove deleted UIDs from local list
         for i in sorted(valid, reverse=True):
-            mi = self._page_messages[i]
-            try:
-                client._conn.uid("store", mi.uid, "+FLAGS", "(\\Deleted)")
-                deleted += 1
-                abs_idx = self.page * PAGE_SIZE + i
-                if 0 <= abs_idx < len(self._all_uids):
-                    self._all_uids.pop(abs_idx)
-            except Exception as e:
-                logger.error("Failed to delete uid %s: %s", mi.uid, e)
-
-        # Expunge once after all deletions
-        try:
-            client._conn.expunge()
-        except Exception:
-            pass
+            abs_idx = self.page * PAGE_SIZE + i
+            if 0 <= abs_idx < len(self._all_uids):
+                self._all_uids.pop(abs_idx)
 
         writeln(f"Удалено: {deleted}")
         self.modified = True
@@ -469,16 +456,11 @@ class NewMessagesScreen(Screen):
             if aid in self.connections and self.connections[aid].connected:
                 client = self.connections[aid]
                 try:
-                    # Get unseen UIDs only
-                    client.select_folder("INBOX")
-                    status, data = client._conn.uid("search", None, "UNSEEN")
-                    if status == "OK" and data and data[0]:
-                        uids = data[0].split()
-                        if uids:
-                            # Fetch headers for unseen
-                            msgs = client.fetch_headers("INBOX", uids)
-                            for m in msgs:
-                                self._messages.append((m, aid, "INBOX", aname))
+                    uids = client.search_unseen("INBOX")
+                    if uids:
+                        msgs = client.fetch_headers("INBOX", uids)
+                        for m in msgs:
+                            self._messages.append((m, aid, "INBOX", aname))
                 except Exception:
                     pass
 
