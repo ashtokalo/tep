@@ -215,6 +215,7 @@ class App:
         "move": None,    # reader: immediate picker, list: "move " prefill
         "mark-unread": None,   # reader: immediate, list: "mark-unread " prefill
         "mark-important": None,  # reader: immediate, list: "mark-important " prefill
+        "verify": None,  # reader: immediate
     }
 
     # Sentinel: screen wants to handle the command immediately, no : mode
@@ -477,7 +478,12 @@ class App:
         if not acc:
             return
 
-        result = compose_interactive(self.config)
+        gpg_key = acc.get("gpg_key", "")
+        result = compose_interactive(self.config,
+                                     signature=acc.get("signature", ""),
+                                     gpg_key=gpg_key,
+                                     gpg_sign_default=bool(gpg_key and acc.get("gpg_sign_all")),
+                                     gpg_attach_key_default=bool(gpg_key and acc.get("gpg_attach_key")))
         if not result:
             return
 
@@ -496,7 +502,10 @@ class App:
                          result["subject"], result["body"],
                          result.get("attachments"), result.get("bcc"),
                          result.get("priority", False),
-                         result.get("read_receipt", False))
+                         result.get("read_receipt", False),
+                         result.get("gpg_sign", False),
+                         result.get("gpg_encrypt", False),
+                         result.get("gpg_attach_key", False))
         if err:
             writeln(red(err))
         else:

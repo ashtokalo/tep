@@ -66,6 +66,7 @@ INSTANT_KEYS = {
     "b": "begin",
     "e": "end",
     "g": "grep",
+    "v": "verify",
 }
 
 

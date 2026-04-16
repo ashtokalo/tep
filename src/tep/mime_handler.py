@@ -32,6 +32,13 @@ class ParsedMessage:
         self.text_body: str = ""
         self.html_body: str = ""
         self.attachments: list[Attachment] = []
+        # PGP/MIME fields
+        self.pgp_signed: bool = False
+        self.pgp_encrypted: bool = False
+        self.pgp_signed_data: bytes | None = None
+        self.pgp_signature: bytes | None = None
+        self.signature_status: str = ""   # set by reader
+        self.signature_info: str = ""     # key uid etc.
 
 
 def _decode_payload(part: Message) -> str:
@@ -53,6 +60,79 @@ def _decode_header(value: str | None) -> str:
     return decode_header(value)
 
 
+def _handle_pgp(msg: Message, parsed: ParsedMessage) -> Message:
+    """Detect and handle PGP/MIME. Returns inner message for further parsing."""
+    ct = msg.get_content_type()
+
+    # Encrypted (may contain signed inside)
+    if ct == "multipart/encrypted":
+        protocol = (msg.get_param("protocol") or "").lower()
+        if protocol == "application/pgp-encrypted":
+            parsed.pgp_encrypted = True
+            inner = _decrypt_pgp_message(msg, parsed)
+            if inner:
+                return _handle_pgp(inner, parsed)
+            return msg
+
+    # Signed
+    if ct == "multipart/signed":
+        protocol = (msg.get_param("protocol") or "").lower()
+        if protocol == "application/pgp-signature":
+            parsed.pgp_signed = True
+            parts = msg.get_payload()
+            if isinstance(parts, list) and len(parts) >= 2:
+                # Use CRLF bytes for verification (RFC 3156)
+                import email.policy
+                parsed.pgp_signed_data = parts[0].as_bytes(
+                    policy=email.policy.SMTP)
+                sig = parts[1].get_payload(decode=True)
+                if not sig:
+                    p = parts[1].get_payload()
+                    sig = p.encode("ascii") if isinstance(p, str) else b""
+                parsed.pgp_signature = sig
+                return parts[0]
+
+    return msg
+
+
+def _decrypt_pgp_message(msg: Message, parsed: ParsedMessage) -> Message | None:
+    """Try to decrypt PGP-encrypted message. Returns inner Message or None."""
+    try:
+        from tep.services.gpg import decrypt_mime, gpg_available
+        if not gpg_available():
+            return None
+
+        parts = msg.get_payload()
+        if not isinstance(parts, list) or len(parts) < 2:
+            return None
+
+        enc_data = parts[1].get_payload(decode=True)
+        if not enc_data:
+            p = parts[1].get_payload()
+            enc_data = p.encode("ascii") if isinstance(p, str) else b""
+        if not enc_data:
+            return None
+
+        plain, info = decrypt_mime(enc_data)
+        if not plain:
+            return None
+
+        if info.get("signed"):
+            parsed.pgp_signed = True
+            if info["valid"]:
+                parsed.signature_status = "подтверждена"
+                if info.get("uid"):
+                    parsed.signature_info = info["uid"]
+            else:
+                parsed.signature_status = "недействительна"
+
+        import email
+        return email.message_from_bytes(plain)
+    except Exception as e:
+        logger.error("PGP decrypt failed: %s", e)
+        return None
+
+
 def parse_message(msg: Message) -> ParsedMessage:
     """Parse email.message.Message into structured ParsedMessage."""
     parsed = ParsedMessage()
@@ -61,6 +141,9 @@ def parse_message(msg: Message) -> ParsedMessage:
     parsed.cc_addr = _decode_header(msg.get("Cc", ""))
     parsed.date = msg.get("Date", "")
     parsed.subject = _decode_header(msg.get("Subject", "(без темы)"))
+
+    # Handle PGP/MIME before normal parsing
+    msg = _handle_pgp(msg, parsed)
 
     if not msg.is_multipart():
         ct = msg.get_content_type()

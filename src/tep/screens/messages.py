@@ -375,10 +375,18 @@ class MessagesScreen(Screen):
         if msg.get("Disposition-Notification-To"):
             read_receipt = True
 
+        # Restore GPG flags from draft headers
+        gpg_sign = msg.get("X-Tep-GPG-Sign", "").lower() == "yes"
+        gpg_encrypt = msg.get("X-Tep-GPG-Encrypt", "").lower() == "yes"
+        gpg_attach_key_draft = msg.get("X-Tep-GPG-Attach-Key", "").lower() == "yes"
+
         from tep.services.compose import compose_interactive, send_message, save_draft
         acc = self.config.get_account(self.account_id)
         if not acc:
             return ScreenResult.none()
+
+        gpg_key = acc.get("gpg_key", "")
+        gpg_sign_default = gpg_sign or bool(gpg_key and acc.get("gpg_sign_all"))
 
         # Extract Bcc from raw message (parse_message doesn't store it)
         from tep.services.encoding import decode_header
@@ -396,6 +404,10 @@ class MessagesScreen(Screen):
             read_receipt=read_receipt,
             skip_input=True,
             is_draft=True,
+            gpg_key=gpg_key,
+            gpg_sign_default=gpg_sign_default,
+            gpg_encrypt_default=gpg_encrypt,
+            gpg_attach_key_default=gpg_attach_key_draft or bool(gpg_key and acc.get("gpg_attach_key")),
         )
         if not result:
             return ScreenResult.none()
@@ -417,7 +429,10 @@ class MessagesScreen(Screen):
                          result["subject"], result["body"],
                          result.get("attachments"), result.get("bcc"),
                          result.get("priority", False),
-                         result.get("read_receipt", False))
+                         result.get("read_receipt", False),
+                         result.get("gpg_sign", False),
+                         result.get("gpg_encrypt", False),
+                         result.get("gpg_attach_key", False))
         if err:
             writeln(red(err))
         else:
@@ -468,10 +483,16 @@ class MessagesScreen(Screen):
         if not acc:
             return ScreenResult.none()
 
+        gpg_key = acc.get("gpg_key", "")
+        gpg_sign_all = bool(gpg_key and acc.get("gpg_sign_all"))
+
         if quick_text:
             # Quick reply — send immediately
-            from tep.utils import format_date_full
+            from tep.utils import format_date_full, green
             body = quick_text
+            sig = acc.get("signature", "")
+            if sig:
+                body += f"\n\n{sig}"
             if cmd != "forward":
                 quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
                 body += f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
@@ -479,14 +500,19 @@ class MessagesScreen(Screen):
             from tep.input import confirm
             writeln(f"Кому: {r['to']}")
             writeln(f"Тема: {r['subject']}")
-            writeln(f"Текст: {quick_text}")
+            if gpg_sign_all:
+                writeln(f"Подпись: {green('GPG')}")
+            writeln("Текст:")
+            writeln(body)
             if not confirm("Отправить? (y/n)"):
                 return ScreenResult.none()
 
             to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
             cc_addrs = [a.strip() for a in r["cc"].split(",") if a.strip()]
             imap = self._get_client()
-            err = send_message(acc, imap, to_addrs, cc_addrs, r["subject"], body)
+            err = send_message(acc, imap, to_addrs, cc_addrs, r["subject"], body,
+                               gpg_sign=gpg_sign_all,
+                               gpg_attach_key=bool(gpg_key and acc.get("gpg_attach_key")))
             if err:
                 writeln(red(err))
             else:
@@ -498,6 +524,10 @@ class MessagesScreen(Screen):
             self.config,
             to=r["to"], cc=r["cc"], subject=r["subject"], body=r["body"],
             attachments=r.get("attachments"),
+            signature=acc.get("signature", ""),
+            gpg_key=gpg_key,
+            gpg_sign_default=gpg_sign_all,
+            gpg_attach_key_default=bool(gpg_key and acc.get("gpg_attach_key")),
         )
         if not result:
             return ScreenResult.none()
@@ -514,7 +544,10 @@ class MessagesScreen(Screen):
                          result["subject"], result["body"],
                          result.get("attachments"), result.get("bcc"),
                          result.get("priority", False),
-                         result.get("read_receipt", False))
+                         result.get("read_receipt", False),
+                         result.get("gpg_sign", False),
+                         result.get("gpg_encrypt", False),
+                         result.get("gpg_attach_key", False))
         if err:
             writeln(red(err))
         else:

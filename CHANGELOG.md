@@ -2,6 +2,101 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.6] - 2026-04-16
+
+### Account management
+- Account name renamed: «Имя аккаунта» → «Название аккаунта»
+- New fields: «Имя отправителя» (`from_name`) and «Email» (`email`) —
+  separate from IMAP login, used in From header as `Name <email>`
+- `config.get_from_address(account)` — builds From header from
+  from_name/email/login with proper `"Name <email>"` formatting
+- Account signature (`signature` field) — multiline, edited via $EDITOR,
+  injected into compose body before editor opens
+- Account creation: "Добавить аккаунт" moved to index 0 in accounts list;
+  IMAP/SMTP fields use `prefill` instead of `[default]` bracket notation
+- Quick reply shows full body (text + signature + quoted) in confirmation
+
+### Email server auto-discovery
+- New service `services/discover.py` — chain of discovery methods:
+  1. DNS SRV (RFC 6186): `_imaps._tcp`, `_submission._tcp`
+  2. Mozilla Autoconfig: `autoconfig.{domain}`, `.well-known`
+  3. Thunderbird ISPDB: `autoconfig.thunderbird.net` (crowdsourced DB)
+  4. Microsoft Autodiscover: `autodiscover.{domain}`
+  5. MX heuristic: MX record → derive `imap.`/`smtp.` from base domain
+- `config.guess_servers()` uses discovery as fallback after `KNOWN_PROVIDERS`
+- New CLI command `tep discover user@example.com` — returns IMAP/SMTP/MX
+  servers in JSON (default) or text format; works without configured accounts
+
+### GPG/PGP-MIME support (RFC 3156)
+- New service `services/gpg.py` — GPG wrapper via subprocess:
+  - `sign_mime()` — detached signature (CRLF-canonical, RFC 3156)
+  - `verify_mime()` — verify with GOODSIG/BADSIG/NO_PUBKEY status parsing
+  - `encrypt_mime()` — encrypt for multiple recipients + optional signing
+  - `decrypt_mime()` — decrypt with inline signature detection
+  - `list_secret_keys()`, `get_fingerprint()`, `keys_for_email()`
+  - `export_public_key()`, `export_secret_key()`, `import_key()`
+  - `inspect_key_file()` — preview key contents without importing
+  - `send_to_keyserver()`, `recv_from_keyserver()`
+
+#### Security settings (per-account)
+- New **SecuritySettingsScreen** in account settings:
+  - GPG signing key selection, fingerprint display
+  - "Sign all outgoing" toggle (default: off)
+  - "Verify all incoming" toggle (default: off)
+  - "Always attach public key" toggle (default: off)
+- **GpgKeyScreen** — full key management:
+  - Generate new RSA-4096 key (warns if email already has a key)
+  - Import key from file (preview + confirm)
+  - Export public key / Export private+public key
+  - Send to keyserver (with email confirmation hint for keys.openpgp.org)
+  - Check key on keyserver
+  - Manual Key ID input
+  - Select from existing keys in keyring
+
+#### Signing outgoing
+- Compose preview menu: "Подписать GPG: да/нет" toggle (when key configured)
+- PGP/MIME `multipart/signed` built as raw CRLF bytes to preserve exact
+  signed content (fixes signature validation in Evolution/Thunderbird)
+- Signing errors abort send with user-visible message
+- Quick reply: auto-sign if `gpg_sign_all` enabled, shown in confirmation
+
+#### Encryption outgoing
+- Compose preview menu: "Шифровать GPG: да/нет" toggle
+- Pre-send recipient key check: missing keys → offer keyserver search →
+  if still missing → "send unencrypted?" / cancel
+- PGP/MIME `multipart/encrypted` with `application/pgp-encrypted` protocol
+
+#### Public key attachment
+- Compose preview menu: "Вложить открытый ключ: да/нет" toggle
+- Attached as `application/pgp-keys` (`public_key.asc`)
+- Key attached before signing — included in signed content
+
+#### Signature verification (incoming)
+- `parse_message()` detects `multipart/signed` and `multipart/encrypted`
+  (PGP/MIME, RFC 3156); extracts signed data + signature for verification
+- Automatic decryption of `multipart/encrypted` with inline signature
+  detection from gpg status output
+- Reader always shows "Подпись:" status line:
+  - `нет` — no PGP signature
+  - `подтверждена (User Name <email>)` — valid signature
+  - `недействительна` — bad signature
+  - `ключ не найден (KEYID)` — missing public key (shows Key ID)
+  - `есть, не проверялась` — signature present, auto-verify off
+- "Шифрование: зашифровано" indicator for encrypted messages (persists
+  after decryption)
+- `v` instant key / `:verify` / `:проверить` — manual signature verification
+- When key not found: offers to fetch from keyserver, auto-retries verify
+
+#### Draft GPG flags
+- GPG sign/encrypt/attach-key flags saved to drafts via `X-Tep-GPG-Sign`,
+  `X-Tep-GPG-Encrypt`, `X-Tep-GPG-Attach-Key` headers
+- Flags restored when opening draft for editing
+
+#### GPG key import from attachments
+- Attachment screen shows "Импортировать GPG-ключ" for `application/pgp-keys`
+- Preview: shows all keys in file with status (new / already exists)
+- Confirmation before import
+
 ## [0.2.5] - 2026-04-13
 
 ### Message flag commands

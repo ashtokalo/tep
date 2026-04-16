@@ -27,6 +27,7 @@ from tep.utils import (
     format_size,
     get_terminal_height,
     get_terminal_width,
+    green,
     red,
     yellow,
 )
@@ -51,6 +52,8 @@ class ReaderScreen(Screen):
         self.cache = cache
         self.current_index = current_index
         self._parsed: ParsedMessage | None = None
+        self._raw_msg = None  # original email.message.Message for GPG verify
+        self._last_verify_result = None
         self._lines: list[str] = []
         self._scroll_offset = 0
         self._account_name = ""
@@ -74,6 +77,7 @@ class ReaderScreen(Screen):
             self._parsed.text_body = "(не удалось загрузить письмо)"
             self._build_lines()
             return
+        self._raw_msg = msg
         try:
             client.mark_seen(self.msg_info.uid)
             self._parsed = parse_message(msg)
@@ -83,6 +87,19 @@ class ReaderScreen(Screen):
             self._parsed.subject = self.msg_info.subject
             self._parsed.from_addr = self.msg_info.sender
             self._parsed.text_body = f"(ошибка разбора письма: {e})"
+
+        # Determine signature status
+        p = self._parsed
+        if p.pgp_signed:
+            if not p.signature_status:
+                acc = self.config.get_account(self.account_id)
+                if acc and acc.get("gpg_verify_all"):
+                    self._verify_signature()
+                else:
+                    p.signature_status = "есть, не проверялась"
+        else:
+            p.signature_status = "нет"
+
         self._build_lines()
 
     def _build_lines(self):
@@ -100,6 +117,25 @@ class ReaderScreen(Screen):
             lines.append(f"{bold('Копия:')} {sanitize(p.cc_addr)}")
         lines.append(f"{bold('Дата:')} {format_date_full(p.date)}")
         lines.append(f"{bold('Тема:')} {sanitize(p.subject)}")
+
+        # Encryption status
+        if p.pgp_encrypted:
+            lines.append(f"{bold('Шифрование:')} {green('зашифровано')}")
+
+        # Signature status
+        sig = p.signature_status or "нет"
+        if sig == "подтверждена":
+            sig_display = green(sig)
+            if p.signature_info:
+                sig_display += f" ({p.signature_info})"
+        elif sig == "недействительна":
+            sig_display = red(sig)
+        elif sig in ("не проверена — ключ не найден", "есть, не проверялась"):
+            sig_display = yellow(sig)
+        else:
+            sig_display = dim(sig)
+        lines.append(f"{bold('Подпись:')} {sig_display}")
+
         lines.append("")
 
         # Body
@@ -116,6 +152,26 @@ class ReaderScreen(Screen):
                 lines.append(f"[{idx}] {att.filename} ({format_size(att.size)})")
 
         self._lines = lines
+
+    def _verify_signature(self):
+        """Run GPG verification on the parsed message signature."""
+        p = self._parsed
+        if not p or not p.pgp_signed or not p.pgp_signed_data or not p.pgp_signature:
+            return
+        from tep.services.gpg import verify_mime
+        result = verify_mime(p.pgp_signed_data, p.pgp_signature)
+        self._last_verify_result = result
+        if result["valid"]:
+            p.signature_status = "подтверждена"
+            if result.get("uid"):
+                p.signature_info = result["uid"]
+        elif result.get("error") == "no_key":
+            key_id = result.get("key_id", "")
+            p.signature_status = f"ключ не найден ({key_id})" if key_id else "ключ не найден"
+            p.signature_info = ""
+        else:
+            p.signature_status = "недействительна"
+            p.signature_info = ""
 
     def get_breadcrumb(self) -> list[str]:
         return [self._account_name, self.folder_name, f"#{self.msg_info.uid}"]
@@ -200,6 +256,8 @@ class ReaderScreen(Screen):
             return ""  # immediate — toggle current message to unread
         if cmd == "mark-important":
             return ""  # immediate — flag current message as important
+        if cmd == "verify":
+            return ""  # immediate — verify PGP signature
         if cmd == "export":
             from tep.utils import message_eml_filename
             subject = self._parsed.subject if self._parsed else "message"
@@ -252,6 +310,8 @@ class ReaderScreen(Screen):
             return self._handle_set_seen(seen=(resolved == "mark-read"))
         if resolved in ("mark-important", "mark-not-important"):
             return self._handle_set_flagged(flagged=(resolved == "mark-important"))
+        if resolved in ("verify", "проверить"):
+            return self._handle_verify()
         return ScreenResult.none()
 
     def _handle_set_seen(self, seen: bool) -> ScreenResult:
@@ -282,6 +342,42 @@ class ReaderScreen(Screen):
         verb = "важное" if flagged else "неважное"
         writeln(f"Помечено как {verb}.")
         self.modified = True
+        return ScreenResult.none()
+
+    def _handle_verify(self) -> ScreenResult:
+        """Manually verify PGP signature."""
+        if not self._parsed:
+            return ScreenResult.none()
+
+        # If not detected as signed, try re-detection from raw message
+        if not self._parsed.pgp_signed and self._raw_msg:
+            from tep.mime_handler import _handle_pgp
+            _handle_pgp(self._raw_msg, self._parsed)
+
+        if not self._parsed.pgp_signed:
+            ct = self._raw_msg.get_content_type() if self._raw_msg else "?"
+            self._parsed.signature_status = f"нет (Content-Type: {ct})"
+            self._build_lines()
+            return ScreenResult.none()
+
+        self._verify_signature()
+        self._build_lines()
+
+        # Offer keyserver fetch if key not found
+        result = getattr(self, "_last_verify_result", None)
+        if result and result.get("error") == "no_key" and result.get("key_id"):
+            key_id = result["key_id"]
+            if confirm(f"Загрузить ключ {key_id} с keyserver? (y/n)"):
+                from tep.services.gpg import recv_from_keyserver
+                render_status("Поиск ключа...")
+                found, msg = recv_from_keyserver(key_id)
+                if found:
+                    writeln(green("Ключ загружен. Повторная проверка..."))
+                    self._verify_signature()
+                    self._build_lines()
+                else:
+                    writeln(red("Ключ не найден на keyserver."))
+
         return ScreenResult.none()
 
     def _handle_delete(self) -> ScreenResult:
@@ -415,8 +511,13 @@ class ReaderScreen(Screen):
         if not acc:
             return ScreenResult.none()
 
+        gpg_key = acc.get("gpg_key", "")
         result = compose_interactive(self.config, to, cc, subject, body,
-                                     attachments=attachments)
+                                     attachments=attachments,
+                                     signature=acc.get("signature", ""),
+                                     gpg_key=gpg_key,
+                                     gpg_sign_default=bool(gpg_key and acc.get("gpg_sign_all")),
+                                     gpg_attach_key_default=bool(gpg_key and acc.get("gpg_attach_key")))
         if not result:
             return ScreenResult.none()
 
@@ -435,7 +536,10 @@ class ReaderScreen(Screen):
                          result["subject"], result["body"],
                          result.get("attachments"), result.get("bcc"),
                          result.get("priority", False),
-                         result.get("read_receipt", False))
+                         result.get("read_receipt", False),
+                         result.get("gpg_sign", False),
+                         result.get("gpg_encrypt", False),
+                         result.get("gpg_attach_key", False))
         if err:
             writeln(red(err))
         else:
@@ -501,7 +605,7 @@ class ReaderScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  u-непрочитано  i-важное  h-помощь"
+        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  v-подпись  u-непрочитано  i-важное  h-помощь"
 
 
 class _MovePicker(Screen):

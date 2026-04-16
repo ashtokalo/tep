@@ -67,6 +67,47 @@ def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
         continue
 
 
+def _resolve_encrypt_keys(recipients: list[str]) -> str:
+    """Check that all recipients have public keys.
+    Returns: "ok", "no_encrypt", or "cancel"."""
+    from tep.display import writeln
+    from tep.input import confirm
+    from tep.utils import green, red, yellow
+    from tep.services.gpg import has_public_key, recv_from_keyserver
+
+    missing = []
+    for addr in recipients:
+        email = addr
+        if "<" in email and ">" in email:
+            email = email.split("<")[1].rstrip(">").strip()
+        if not has_public_key(email):
+            missing.append(email)
+
+    if not missing:
+        return "ok"
+
+    writeln(red(f"Нет публичного ключа для: {', '.join(missing)}"))
+    if confirm("Поискать на keyserver? (y/n)"):
+        still_missing = []
+        for email in missing:
+            writeln(f"Поиск ключа для {email}...")
+            found, msg = recv_from_keyserver(email)
+            if found:
+                writeln(green(f"  Ключ найден и импортирован."))
+            else:
+                writeln(yellow(f"  Ключ не найден."))
+                still_missing.append(email)
+        missing = still_missing
+
+    if not missing:
+        return "ok"
+
+    writeln(red(f"Не найден ключ для: {', '.join(missing)}"))
+    if confirm("Отправить без шифрования? (y/n)"):
+        return "no_encrypt"
+    return "cancel"
+
+
 def compose_interactive(config: Config, to: str = "", cc: str = "",
                         subject: str = "", body: str = "",
                         bcc: str = "",
@@ -75,6 +116,11 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
                         read_receipt: bool = False,
                         skip_input: bool = False,
                         is_draft: bool = False,
+                        signature: str = "",
+                        gpg_key: str = "",
+                        gpg_sign_default: bool = False,
+                        gpg_encrypt_default: bool = False,
+                        gpg_attach_key_default: bool = False,
                         ) -> dict | None:
     """Full interactive compose flow.
 
@@ -110,7 +156,9 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
         bcc_addrs = fields["bcc"]
         subject = fields["subject"]
 
-        # Step 2: edit body
+        # Step 2: edit body (inject signature before editor)
+        if signature:
+            body = f"\n\n{signature}" + body
         body_text = _edit_body(config, body)
         if body_text is None:
             return None
@@ -118,7 +166,10 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
     # Step 3: preview + menu
     return _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject,
                          body_text, attachments, priority, read_receipt,
-                         is_draft=is_draft)
+                         is_draft=is_draft,
+                         gpg_key=gpg_key, gpg_sign=gpg_sign_default,
+                         gpg_encrypt=gpg_encrypt_default,
+                         gpg_attach_key=gpg_attach_key_default)
 
 
 def _split_addrs(text: str) -> list[str]:
@@ -178,7 +229,10 @@ def _edit_body(config: Config, prefill: str = "") -> str | None:
 
 def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                   attachments, priority, read_receipt,
-                  is_draft: bool = False) -> dict | None:
+                  is_draft: bool = False,
+                  gpg_key: str = "", gpg_sign: bool = False,
+                  gpg_encrypt: bool = False,
+                  gpg_attach_key: bool = False) -> dict | None:
     """Show message preview with action menu."""
     from tep.input import read_key
     from tep.display import writeln, render_list_items, render_hint
@@ -226,6 +280,14 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             rm_att_idx = -1
         items.append(f"Важно: {green('да') if priority else 'нет'}"); prio_idx = idx; idx += 1
         items.append(f"Подтверждение: {green('да') if read_receipt else 'нет'}"); rcpt_idx = idx; idx += 1
+        sign_idx = encrypt_idx = attach_key_idx = -1
+        if gpg_key:
+            items.append(f"Подписать GPG: {green('да') if gpg_sign else 'нет'}")
+            sign_idx = idx; idx += 1
+            items.append(f"Шифровать GPG: {green('да') if gpg_encrypt else 'нет'}")
+            encrypt_idx = idx; idx += 1
+            items.append(f"Вложить открытый ключ: {green('да') if gpg_attach_key else 'нет'}")
+            attach_key_idx = idx; idx += 1
         items.append("Сохранить" if is_draft else "Сохранить в черновики")
         draft_idx = idx; idx += 1
 
@@ -245,11 +307,20 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
         choice = int(key)
 
         if choice == send_idx:
+            # Check GPG encryption keys before sending
+            if gpg_encrypt and gpg_key:
+                resolved = _resolve_encrypt_keys(
+                    to_addrs + cc_addrs + bcc_addrs)
+                if resolved == "cancel":
+                    continue
+                if resolved == "no_encrypt":
+                    gpg_encrypt = False
             return {
                 "to": to_addrs, "cc": cc_addrs, "bcc": bcc_addrs,
                 "subject": subject, "body": body,
                 "attachments": attachments,
                 "priority": priority, "read_receipt": read_receipt,
+                "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
                 "draft": False,
             }
 
@@ -307,12 +378,25 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             read_receipt = not read_receipt
             continue
 
+        if choice == sign_idx and sign_idx >= 0:
+            gpg_sign = not gpg_sign
+            continue
+
+        if choice == encrypt_idx and encrypt_idx >= 0:
+            gpg_encrypt = not gpg_encrypt
+            continue
+
+        if choice == attach_key_idx and attach_key_idx >= 0:
+            gpg_attach_key = not gpg_attach_key
+            continue
+
         if choice == draft_idx:
             return {
                 "to": to_addrs, "cc": cc_addrs, "bcc": bcc_addrs,
                 "subject": subject, "body": body,
                 "attachments": attachments,
                 "priority": priority, "read_receipt": read_receipt,
+                "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
                 "draft": True,
             }
 
@@ -367,8 +451,11 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
     from email.mime.text import MIMEText
     from email.utils import formatdate, make_msgid
 
+    from tep.config import get_from_address
+    from_addr = get_from_address(config_account)
+
     msg = MIMEMultipart()
-    msg["From"] = config_account["login"]
+    msg["From"] = from_addr
     msg["To"] = ", ".join(result["to"])
     if result.get("cc"):
         msg["Cc"] = ", ".join(result["cc"])
@@ -383,7 +470,13 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
         msg["Importance"] = "High"
         msg["Priority"] = "urgent"
     if result.get("read_receipt"):
-        msg["Disposition-Notification-To"] = config_account["login"]
+        msg["Disposition-Notification-To"] = from_addr
+    if result.get("gpg_sign"):
+        msg["X-Tep-GPG-Sign"] = "yes"
+    if result.get("gpg_encrypt"):
+        msg["X-Tep-GPG-Encrypt"] = "yes"
+    if result.get("gpg_attach_key"):
+        msg["X-Tep-GPG-Attach-Key"] = "yes"
     msg.attach(MIMEText(result.get("body", ""), "plain", "utf-8"))
 
     if result.get("attachments"):
@@ -412,14 +505,19 @@ def send_message(config_account: dict, imap_client,
                  attachments: list[tuple[str, bytes]] | None = None,
                  bcc_addrs: list[str] | None = None,
                  priority: bool = False,
-                 read_receipt: bool = False) -> str | None:
+                 read_receipt: bool = False,
+                 gpg_sign: bool = False,
+                 gpg_encrypt: bool = False,
+                 gpg_attach_key: bool = False) -> str | None:
     """Send email and save to Sent folder. Returns error or None."""
     from tep.smtp_client import SmtpClient
     smtp = SmtpClient()
     return smtp.send_and_save(config_account, imap_client,
                               to_addrs, cc_addrs, subject, body,
                               attachments=attachments, bcc_addrs=bcc_addrs,
-                              priority=priority, read_receipt=read_receipt)
+                              priority=priority, read_receipt=read_receipt,
+                              gpg_sign=gpg_sign, gpg_encrypt=gpg_encrypt,
+                              gpg_attach_key=gpg_attach_key)
 
 
 def build_reply(parsed_message, reply_all: bool = False) -> dict:

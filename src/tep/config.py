@@ -28,6 +28,7 @@ DEFAULT_ALIASES = {
     "grep": ["поиск-regex"],
     "search": ["найти", "find"],
     "cd": ["перейти", "go"],
+    "verify": ["проверить"],
 }
 
 # Domain -> (imap_server, smtp_server)
@@ -59,6 +60,16 @@ def get_cache_dir() -> Path:
     return Path.home() / ".cache" / "tep"
 
 
+def get_from_address(account: dict) -> str:
+    """Build From header value from account config.
+    Uses 'from_name' and 'email' fields if set, falling back to 'login'."""
+    email = account.get("email") or account.get("login", "")
+    from_name = account.get("from_name", "")
+    if from_name:
+        return f"{from_name} <{email}>"
+    return email
+
+
 def get_smtp_credentials(account: dict) -> tuple[str, str]:
     """Return (login, password) to use for SMTP for this account.
     Optional 'smtp_login' / 'smtp_password' (or smtp_password_cmd resolved into
@@ -78,7 +89,17 @@ def guess_servers(email: str) -> tuple[str, str, str, str]:
     if domain in KNOWN_PROVIDERS:
         imap_srv, smtp_srv = KNOWN_PROVIDERS[domain]
         return imap_srv, "993", smtp_srv, "587"
-    return f"imap.{domain}", "993", f"smtp.{domain}", "587"
+    # Try auto-discovery
+    try:
+        from tep.services.discover import discover
+        result = discover(email)
+        imap_srv = result.get("imap_server") or f"imap.{domain}"
+        imap_port = result.get("imap_port") or "993"
+        smtp_srv = result.get("smtp_server") or f"smtp.{domain}"
+        smtp_port = result.get("smtp_port") or "587"
+        return imap_srv, str(imap_port), smtp_srv, str(smtp_port)
+    except Exception:
+        return f"imap.{domain}", "993", f"smtp.{domain}", "587"
 
 
 class Config:

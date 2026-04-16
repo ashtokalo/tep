@@ -13,6 +13,7 @@ CLI_COMMANDS = {
     "mark-unread", "mur",
     "mark-important", "mi",
     "mark-not-important", "mni",
+    "discover",
 }
 
 
@@ -91,6 +92,10 @@ def _interactive(start_path: str | None = None):
 
 def _cli(args, fmt="text"):
     """Run a single CLI command."""
+    if args and args[0] == "discover":
+        from tep.cli import run_cli_discover
+        return run_cli_discover(args[1:], fmt)
+
     config = Config()
     if not config.load():
         print("Нет настроек. Сначала запустите tep для настройки аккаунтов.", file=sys.stderr)
@@ -134,6 +139,7 @@ def _print_help():
   tep search "текст" /1/Входящие серверный поиск в конкретной папке
   tep grep "regex"              клиентский regex-поиск по From/Subject
   tep grep "regex" /1/Входящие  то же в конкретной папке
+  tep discover user@example.com автоопределение серверов для email
 
 Глобальные опции:
   -f, --format json|text    формат вывода (по умолчанию json)
