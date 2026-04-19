@@ -51,6 +51,7 @@ class Screen:
     """Base class for all screens."""
 
     modified = False  # Set to True when screen made changes (delete/move)
+    _bg_loading = False  # True while background fetch in progress
 
     def get_breadcrumb(self) -> list[str]:
         """Return breadcrumb path parts."""
@@ -71,3 +72,11 @@ class Screen:
     def get_hint(self) -> str:
         """Return hint text for the bottom line."""
         return "q-назад  j/k-листать  h-помощь"
+
+    def on_bg_result(self, key: tuple, result, error: str | None) -> bool:
+        """Handle a background task result. Returns True if screen changed."""
+        return False
+
+    def get_loading_text(self) -> str:
+        """Return loading indicator text, or empty if not loading."""
+        return "(загрузка...)" if self._bg_loading else ""

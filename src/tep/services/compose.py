@@ -37,6 +37,25 @@ def _validate_email_list(text: str) -> tuple[bool, list[str]]:
     return len(bad) == 0, bad
 
 
+def _contact_completer(query: str) -> list[str]:
+    """Tab-completion callback for email fields using contacts cache."""
+    try:
+        from tep.cache import Cache
+        cache = Cache()
+        cache.open()
+        results = cache.search_contacts(query, limit=10)
+        cache.close()
+        completions = []
+        for email, name in results:
+            if name:
+                completions.append(f"{name} <{email}>")
+            else:
+                completions.append(email)
+        return completions
+    except Exception:
+        return []
+
+
 def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
     """Input email addresses with validation loop. Returns string or None on cancel."""
     from tep.input import read_input_cooked
@@ -45,7 +64,8 @@ def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
 
     value = prefill or ""
     while True:
-        result = read_input_cooked(prompt, value if value else None)
+        result = read_input_cooked(prompt, value if value else None,
+                                   completer=_contact_completer)
         if result is None:
             return None
 
@@ -510,6 +530,18 @@ def send_message(config_account: dict, imap_client,
                  gpg_encrypt: bool = False,
                  gpg_attach_key: bool = False) -> str | None:
     """Send email and save to Sent folder. Returns error or None."""
+    # Collect recipient contacts and bump use counts
+    try:
+        from tep.cache import Cache, extract_addresses
+        cache = Cache()
+        cache.open()
+        all_recipients = to_addrs + cc_addrs + (bcc_addrs or [])
+        all_addrs = ", ".join(all_recipients)
+        cache.add_contacts(extract_addresses(all_addrs))
+        cache.bump_contacts(all_recipients)
+        cache.close()
+    except Exception:
+        pass
     from tep.smtp_client import SmtpClient
     smtp = SmtpClient()
     return smtp.send_and_save(config_account, imap_client,

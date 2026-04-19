@@ -2,6 +2,94 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.7] - 2026-04-19
+
+### Non-blocking network architecture
+- **Background fetch manager** (`bg_fetch.py`): `BgFetchManager` with
+  `ThreadPoolExecutor`, per-account IMAP locks, self-pipe notification
+  for instant main loop wake-up. Module-level `instance` for screen access.
+- **Non-blocking startup**: IMAP connections run in background threads.
+  UI shows immediately from cache, updates as connections complete.
+- **Proactive sync**: after each connection, automatically syncs folders +
+  INBOX UIDs + first page headers via a separate IMAP connection (avoids
+  IDLE conflicts). Periodic re-sync every 60 seconds.
+- **Cache-first rendering**: all screens (accounts, folders, messages, reader)
+  render from SQLite cache instantly, background fetches fill in missing data.
+- **Loading indicator** in breadcrumb prompt: `(загрузка...)` shown before `?`
+  while background operations are in progress.
+- IMAP `connect()` timeout: 15 seconds (socket + connection).
+- IMAP `disconnect()`: instant socket close instead of blocking LOGOUT.
+- `wait_for_key(extra_fds=...)`: wakes on both keypresses and bg completions.
+
+### New cache tables
+- `folder_uids`: cached UID list per folder — opening a folder no longer
+  requires IMAP even on first render.
+- `message_bodies`: cached raw message bytes — navigating between messages
+  (←/→) is instant for previously viewed messages.
+
+### Contacts autocomplete
+- **Passive contact collection**: addresses from From, To, Cc, Bcc, Reply-To
+  headers are cached automatically when browsing messages or viewing emails.
+  Also collected on send. Noreply/mailer-daemon addresses filtered out.
+- **Tab autocomplete** in To/Cc/Bcc fields: type partial name/email + Tab
+  to cycle suggestions. Shift+Tab for reverse. Esc to cancel completion.
+  Supports comma-separated lists (completes last address).
+- **Cyrillic search**: case-insensitive matching in Python (SQLite `LOWER()`
+  only handles ASCII).
+- **Use count prioritization**: frequently-emailed contacts appear first
+  in suggestions. Counter incremented on every send.
+- **Contacts screen** in Settings: browse all contacts sorted by priority,
+  delete with `d` + indices.
+- **CLI commands**: `contacts-export` (json/vcard, `--deduplicate`/`-dd`),
+  `contacts-import` (file or stdin, auto-detect json/vcard),
+  `contacts-search`, `contacts-clear`.
+- vCard 3.0 support: parse FN/N/EMAIL fields, ignore others. Multiple
+  vCards in one stream supported.
+
+### Line editor improvements
+- **Multi-line wrapping**: proper cursor positioning and redraw when input
+  text wraps past terminal width (long email addresses, etc.).
+- **Shift+Tab**: reverse Tab completion cycling.
+- **Esc during completion**: cancels completion, restores original text.
+
+### Mbox/Thunderbird .eml support
+- `parse_raw_eml()`: detects and skips `X-Mozilla-Keys` / mbox `>From`
+  preamble before parsing. Used in both `imap_client.fetch_message()` and
+  standalone .eml file loading.
+
+### CLI refactoring
+- Monolithic `cli.py` (1233 LoC) split into `cli/` package:
+  `__init__.py` (router), `_helpers.py`, `ls.py`, `cat.py`, `rm.py`,
+  `mv.py`, `cp.py`, `export.py`, `grep.py`, `search.py`, `mark.py`,
+  `contacts.py`, `discover.py` — one file per command.
+
+### Screen code deduplication
+- `screens/_helpers.py`: shared `COMMAND_ALIASES`, `resolve_command()`,
+  `parse_indices()`, `parse_indices_with_path()`, `parse_indices_with_dir()`,
+  `handle_send_result()`, `send_from_result()`, `gpg_defaults()`.
+- `_ProtocolSettingsBase`: shared base class for IMAP/SMTP settings screens.
+- Eliminated ~10 copies of index parsing, 4 copies of send error handling,
+  3 copies of alias maps, duplicate IMAP/SMTP settings methods.
+
+### GPG bugfixes
+- **PGP/MIME signing**: CRLF canonicalization + raw byte construction for
+  valid signatures (fixes Evolution/Thunderbird "BAD signature").
+- **Inline PGP**: detection and verification of `-----BEGIN PGP SIGNED
+  MESSAGE-----` / `-----BEGIN PGP MESSAGE-----` blocks in text body.
+  Multiple blocks per message supported.
+- **Key generation passphrase**: optional password with confirmation.
+- **Send errors visible**: all send error paths wait for Enter confirmation.
+- `inspect_key_file` / `import_key`: fixed `text=True` + bytes input crash.
+- `recv_from_keyserver`: fixed false negative when key already in local keyring.
+
+### Minor
+- Inline PGP: `verify_inline()`, `decrypt_inline()` in `services/gpg.py`.
+- GPG key passphrase on generation: prompt + confirmation.
+- Account creation: "Добавить аккаунт" at index 0 in accounts list.
+- IDLE: `start_one(acc)` for per-account startup after background connect.
+- `render_hint(loading=)` parameter (kept for API compat, indicator moved
+  to breadcrumb).
+
 ## [0.2.6] - 2026-04-16
 
 ### Account management

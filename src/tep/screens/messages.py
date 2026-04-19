@@ -33,7 +33,8 @@ class MessagesScreen(Screen):
         self.cache = cache
         self.page = 0
         self.total_pages = 0
-        self._all_uids: list[bytes] = []  # all UIDs, newest first
+        self._all_uids: list = []  # all UIDs, newest first
+        self._uids_loaded = False  # True after first _load_uids call
         self._page_messages: list[MessageInfo] = []  # current page only
         self._cached_page: int = -1  # which page is cached
         self._page_loaded_at: float = 0  # timestamp of last page fetch
@@ -52,52 +53,131 @@ class MessagesScreen(Screen):
         return [self._account_name, self.folder_name]
 
     def _load_uids(self):
-        """Load all UIDs once (lightweight)."""
-        render_status("Загрузка списка писем...")
+        """Load UIDs from cache first, then start background IMAP refresh."""
+        self._uids_loaded = True
+
+        # Try cached UIDs
+        if self.cache:
+            cached_uids = self.cache.get_folder_uids(
+                self.account_id, self.folder_raw)
+            if cached_uids:
+                self._all_uids = cached_uids
+                self.total_pages = max(1, math.ceil(
+                    len(self._all_uids) / PAGE_SIZE))
+
+        # Always start background refresh for fresh UIDs
+        self._start_bg_uid_fetch()
+
+    def _start_bg_uid_fetch(self):
+        """Fetch UIDs from IMAP in background."""
         client = self._get_client()
-        if client:
-            self._all_uids = client.get_message_uids(self.folder_raw)
-        else:
-            self._all_uids = []
-        self.total_pages = max(1, math.ceil(len(self._all_uids) / PAGE_SIZE))
+        if not client:
+            return
+        from tep.bg_fetch import instance as bg
+        if not bg:
+            return
+        key = ("uids", self.account_id, self.folder_raw)
+        if bg.is_pending(key):
+            return
+        self._bg_loading = True
+        bg.submit(key, self._fetch_uids_bg, client)
+
+    def _fetch_uids_bg(self, client):
+        """Runs in background thread."""
+        return client.get_message_uids(self.folder_raw)
 
     def _load_page(self):
-        """Show current page using per-UID SQLite cache; only fetch from IMAP
-        the headers that aren't cached yet."""
+        """Show current page from cache, start bg fetch for missing headers."""
         if self._cached_page == self.page and self._page_messages:
             return
         start = self.page * PAGE_SIZE
         page_uids_b = self._all_uids[start : start + PAGE_SIZE]
-        page_uids = [u.decode() if isinstance(u, bytes) else u
+        page_uids = [u.decode() if isinstance(u, bytes) else str(u)
                      for u in page_uids_b]
 
-        # Step 1: fill from cache
+        # Fill from cache
         cached_by_uid = {}
         if self.cache:
             cached_by_uid = self.cache.get_messages_by_uids(
                 self.account_id, self.folder_raw, page_uids)
 
-        # Step 2: figure out which UIDs are missing
-        missing_uids_b = [u for u, s in zip(page_uids_b, page_uids)
-                          if s not in cached_by_uid]
+        # Assemble what we have from cache
+        result: list[MessageInfo] = []
+        missing_uids_b = []
+        for uid_b, uid_str in zip(page_uids_b, page_uids):
+            if uid_str in cached_by_uid:
+                m = cached_by_uid[uid_str]
+                result.append(MessageInfo(
+                    m["uid"], m["sender"], m["subject"], m["date"],
+                    m["unread"], m.get("flagged", False),
+                    m.get("has_attachments", False),
+                    m["size"], preview=m.get("preview", ""),
+                ))
+            else:
+                missing_uids_b.append(uid_b)
 
-        client = self._get_client()
-        fetched_by_uid: dict[str, MessageInfo] = {}
-        if client and missing_uids_b:
-            render_status("Загрузка...")
-            fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
-            extra = client.fetch_extra_info(
-                self.folder_raw, missing_uids_b,
-                with_preview=self.config.message_list_preview,
-            )
-            for msg in fetched:
-                info = extra.get(msg.uid, {})
-                msg.has_attachments = info.get("has_attachments", False)
-                msg.preview = info.get("preview", "")
-                if info.get("high_priority"):
-                    msg.flagged = True
-                fetched_by_uid[msg.uid] = msg
-            # Persist fetched ones to cache (upsert; doesn't touch other pages)
+        self._page_messages = result
+        self._cached_page = self.page
+        self._page_loaded_at = time.monotonic()
+
+        # Collect contacts
+        if self.cache and result:
+            from tep.cache import extract_addresses
+            addrs = extract_addresses(*(m.sender for m in result))
+            if addrs:
+                self.cache.add_contacts(addrs)
+
+        # Start background fetch for missing headers
+        if missing_uids_b:
+            client = self._get_client()
+            if client:
+                from tep.bg_fetch import instance as bg
+                if bg:
+                    key = ("page", self.account_id, self.folder_raw, self.page)
+                    if not bg.is_pending(key):
+                        self._bg_loading = True
+                        bg.submit(key, self._fetch_page_bg, client,
+                                  missing_uids_b)
+
+    def _fetch_page_bg(self, client, missing_uids_b):
+        """Fetch missing headers in background thread."""
+        fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
+        extra = client.fetch_extra_info(
+            self.folder_raw, missing_uids_b,
+            with_preview=self.config.message_list_preview,
+        )
+        for msg in fetched:
+            info = extra.get(msg.uid, {})
+            msg.has_attachments = info.get("has_attachments", False)
+            msg.preview = info.get("preview", "")
+            if info.get("high_priority"):
+                msg.flagged = True
+        return fetched
+
+    def on_bg_result(self, key, result, error) -> bool:
+        """Handle completed background tasks."""
+        if error or not result:
+            self._bg_loading = False
+            return True
+
+        if key[0] == "uids" and key[1] == self.account_id:
+            self._bg_loading = False
+            self._all_uids = result
+            self.total_pages = max(1, math.ceil(
+                len(self._all_uids) / PAGE_SIZE))
+            if self.page >= self.total_pages:
+                self.page = max(0, self.total_pages - 1)
+            # Cache the UID list
+            if self.cache:
+                self.cache.set_folder_uids(
+                    self.account_id, self.folder_raw, result)
+            # Reset page cache to force re-render with new UIDs
+            self._cached_page = -1
+            return True
+
+        if key[0] == "page" and key[1] == self.account_id:
+            self._bg_loading = False
+            fetched = result
             if self.cache and fetched:
                 self.cache.set_messages(self.account_id, self.folder_raw, [
                     {"uid": m.uid, "sender": m.sender, "subject": m.subject,
@@ -106,23 +186,16 @@ class MessagesScreen(Screen):
                      "size": m.size, "preview": m.preview}
                     for m in fetched
                 ])
+                # Collect contacts
+                from tep.cache import extract_addresses
+                addrs = extract_addresses(*(m.sender for m in fetched))
+                if addrs:
+                    self.cache.add_contacts(addrs)
+            # Force page re-load from cache (now complete)
+            self._cached_page = -1
+            return True
 
-        # Step 3: assemble in page_uids order, mixing cache + fresh
-        result: list[MessageInfo] = []
-        for uid_str in page_uids:
-            if uid_str in fetched_by_uid:
-                result.append(fetched_by_uid[uid_str])
-            elif uid_str in cached_by_uid:
-                m = cached_by_uid[uid_str]
-                result.append(MessageInfo(
-                    m["uid"], m["sender"], m["subject"], m["date"],
-                    m["unread"], m.get("flagged", False),
-                    m.get("has_attachments", False),
-                    m["size"], preview=m.get("preview", ""),
-                ))
-        self._page_messages = result
-        self._cached_page = self.page
-        self._page_loaded_at = time.monotonic()
+        return False
 
     def invalidate(self):
         """Invalidate page cache (e.g. on flag change). Next render refetches
@@ -139,12 +212,13 @@ class MessagesScreen(Screen):
     def invalidate_full(self):
         """Full reset — reload UIDs and headers (e.g. structural change)."""
         self._all_uids = []
+        self._uids_loaded = False
         self._cached_page = -1
         self._page_messages = []
         self._page_loaded_at = 0
 
     def render(self):
-        if not self._all_uids:
+        if not self._uids_loaded:
             self._load_uids()
         self._load_page()
 
@@ -163,7 +237,7 @@ class MessagesScreen(Screen):
         else:
             render_message_list(rows)
 
-        render_hint(self.get_hint())
+        render_hint(self.get_hint(), self.get_loading_text())
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -173,27 +247,8 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def handle_command(self, command: str) -> ScreenResult:
-        parts = command.strip().split(None, 1)
-        cmd = parts[0].lower() if parts else ""
-        args = parts[1].strip() if len(parts) > 1 else ""
-
-        alias_map = {
-            "del": "delete", "удалить": "delete",
-            "mv": "move", "переместить": "move",
-            "cp": "copy", "копировать": "copy", "скопировать": "copy",
-            "поиск-regex": "grep",
-            "найти": "search", "find": "search", "поиск": "search",
-            "ответить": "reply",
-            "всем": "reply-all",
-            "переслать": "forward",
-            "написать": "compose", "new": "compose",
-            "save": "export", "сохранить": "export",
-            "mr": "mark-read", "прочитано": "mark-read",
-            "mur": "mark-unread", "непрочитано": "mark-unread",
-            "mi": "mark-important", "важное": "mark-important",
-            "mni": "mark-not-important", "неважное": "mark-not-important",
-        }
-        cmd = alias_map.get(cmd, cmd)
+        from tep.screens._helpers import resolve_command
+        cmd, args = resolve_command(command)
 
         if cmd == "delete" and args:
             return self._handle_bulk_delete(args)
@@ -219,17 +274,11 @@ class MessagesScreen(Screen):
 
     def _handle_bulk_set_seen(self, indices_str: str, seen: bool) -> ScreenResult:
         """Mark selected on-page messages as read/unread."""
-        raw = indices_str.replace(",", " ")
-        try:
-            indices = sorted(set(int(x) for x in raw.split() if x))
-        except ValueError:
-            cmd = "mark-read" if seen else "mark-unread"
-            writeln(red(f"Укажите номера писем, например: {cmd} 1 3 5"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        from tep.screens._helpers import parse_indices
+        cmd = "mark-read" if seen else "mark-unread"
+        valid = parse_indices(indices_str, len(self._page_messages),
+                              f"{cmd} 1 3 5")
+        if valid is None:
             return ScreenResult.none()
 
         client = self._get_client()
@@ -250,17 +299,11 @@ class MessagesScreen(Screen):
 
     def _handle_bulk_set_flagged(self, indices_str: str, flagged: bool) -> ScreenResult:
         """Mark selected on-page messages as important (\\Flagged) or not."""
-        raw = indices_str.replace(",", " ")
-        try:
-            indices = sorted(set(int(x) for x in raw.split() if x))
-        except ValueError:
-            cmd = "mark-important" if flagged else "mark-not-important"
-            writeln(red(f"Укажите номера писем, например: {cmd} 1 3 5"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        from tep.screens._helpers import parse_indices
+        cmd = "mark-important" if flagged else "mark-not-important"
+        valid = parse_indices(indices_str, len(self._page_messages),
+                              f"{cmd} 1 3 5")
+        if valid is None:
             return ScreenResult.none()
 
         client = self._get_client()
@@ -284,25 +327,11 @@ class MessagesScreen(Screen):
         'export 0 1 ~/path' → save into the given directory."""
         import os
         from tep.utils import message_eml_filename
+        from tep.screens._helpers import parse_indices_with_dir
 
-        raw = args.replace(",", " ")
-        tokens = raw.split()
-
-        # Optional destination dir as last token (anything non-numeric)
-        dest_dir = None
-        if tokens and not tokens[-1].lstrip("-").isdigit():
-            dest_dir = tokens[-1]
-            tokens = tokens[:-1]
-
-        try:
-            indices = sorted(set(int(x) for x in tokens if x))
-        except ValueError:
-            writeln(red("Укажите номера писем, например: export 0 1 [путь]"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        valid, dest_dir = parse_indices_with_dir(
+            args, len(self._page_messages), "export 0 1 [путь]")
+        if valid is None:
             return ScreenResult.none()
 
         save_dir = os.path.expanduser(dest_dir or self.config.downloads_dir)
@@ -425,21 +454,13 @@ class MessagesScreen(Screen):
                 writeln("Сохранено в черновики (старый черновик удалён).")
             return ScreenResult.none()
 
-        err = send_message(acc, imap, result["to"], result["cc"],
-                         result["subject"], result["body"],
-                         result.get("attachments"), result.get("bcc"),
-                         result.get("priority", False),
-                         result.get("read_receipt", False),
-                         result.get("gpg_sign", False),
-                         result.get("gpg_encrypt", False),
-                         result.get("gpg_attach_key", False))
-        if err:
-            writeln(red(err))
-        else:
-            # Delete draft after successful send
+        from tep.screens._helpers import send_from_result, handle_send_result
+        err = send_from_result(acc, imap, result)
+        def _on_draft_sent():
             client.delete_message(self.folder_raw, msg_info.uid)
             self.modified = True
-            writeln("Отправлено! (черновик удалён)")
+        return handle_send_result(err, "Отправлено! (черновик удалён)",
+                                  on_success=_on_draft_sent)
         return ScreenResult.none()
 
     def _handle_reply_from_list(self, cmd: str, args: str) -> ScreenResult:
@@ -510,14 +531,11 @@ class MessagesScreen(Screen):
             to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
             cc_addrs = [a.strip() for a in r["cc"].split(",") if a.strip()]
             imap = self._get_client()
+            from tep.screens._helpers import handle_send_result
             err = send_message(acc, imap, to_addrs, cc_addrs, r["subject"], body,
                                gpg_sign=gpg_sign_all,
                                gpg_attach_key=bool(gpg_key and acc.get("gpg_attach_key")))
-            if err:
-                writeln(red(err))
-            else:
-                writeln("Отправлено!")
-            return ScreenResult.none()
+            return handle_send_result(err)
 
         # Interactive compose with menu — for forward, carry over attachments
         result = compose_interactive(
@@ -540,18 +558,9 @@ class MessagesScreen(Screen):
             return ScreenResult.none()
 
         imap = self._get_client()
-        err = send_message(acc, imap, result["to"], result["cc"],
-                         result["subject"], result["body"],
-                         result.get("attachments"), result.get("bcc"),
-                         result.get("priority", False),
-                         result.get("read_receipt", False),
-                         result.get("gpg_sign", False),
-                         result.get("gpg_encrypt", False),
-                         result.get("gpg_attach_key", False))
-        if err:
-            writeln(red(err))
-        else:
-            writeln("Отправлено!")
+        from tep.screens._helpers import send_from_result, handle_send_result
+        err = send_from_result(acc, imap, result)
+        return handle_send_result(err)
         return ScreenResult.none()
 
     def get_command_prefill(self, cmd: str) -> str:
@@ -569,24 +578,12 @@ class MessagesScreen(Screen):
                                    copy_only: bool) -> ScreenResult:
         """Move/copy messages. Args: '1 3 5' → folder picker;
         '1 3 5 /1/Архив' or '1 3 ../Spam' → direct to that path."""
+        from tep.screens._helpers import parse_indices_with_path
         verb_cmd = "copy" if copy_only else "move"
-        raw = indices_str.replace(",", " ")
-        tokens = raw.split()
-
-        target_path = None
-        if tokens and (tokens[-1].startswith("/") or tokens[-1].startswith("..")):
-            target_path = tokens[-1]
-            tokens = tokens[:-1]
-
-        try:
-            indices = sorted(set(int(x) for x in tokens if x))
-        except ValueError:
-            writeln(red(f"Укажите номера писем, например: {verb_cmd} 1 3 5 [/путь]"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(self._page_messages)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        valid, target_path = parse_indices_with_path(
+            indices_str, len(self._page_messages),
+            f"{verb_cmd} 1 3 5 [/путь]")
+        if valid is None:
             return ScreenResult.none()
 
         if target_path:
@@ -676,19 +673,10 @@ class MessagesScreen(Screen):
 
     def _handle_bulk_delete(self, indices_str: str) -> ScreenResult:
         """Delete messages by their on-page indices: 'delete 1 3 5' or 'delete 1,2,3'."""
-        # Parse: support spaces, commas, or both
-        raw = indices_str.replace(",", " ")
-        tokens = raw.split()
-        try:
-            indices = [int(x) for x in tokens if x]
-        except ValueError:
-            writeln(red("Укажите номера писем, например: delete 1 3 5"))
-            return ScreenResult.none()
-
-        # Validate and deduplicate
-        valid = sorted(set(i for i in indices if 0 <= i < len(self._page_messages)))
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        from tep.screens._helpers import parse_indices
+        valid = parse_indices(indices_str, len(self._page_messages),
+                              "delete 1 3 5")
+        if valid is None:
             return ScreenResult.none()
 
         if len(valid) == 1:
@@ -793,7 +781,7 @@ class NewMessagesScreen(Screen):
         else:
             render_message_list(rows)
 
-        render_hint(self.get_hint())
+        render_hint(self.get_hint(), self.get_loading_text())
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -991,7 +979,7 @@ class SearchResultsScreen(Screen):
             writeln(dim(status))
             render_message_list(rows)
 
-        render_hint(self.get_hint())
+        render_hint(self.get_hint(), self.get_loading_text())
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -1016,23 +1004,8 @@ class SearchResultsScreen(Screen):
         return None
 
     def handle_command(self, command: str) -> ScreenResult:
-        parts = command.strip().split(None, 1)
-        cmd = parts[0].lower() if parts else ""
-        args = parts[1].strip() if len(parts) > 1 else ""
-
-        alias_map = {
-            "поиск-regex": "grep",
-            "найти": "search", "find": "search", "поиск": "search",
-            "del": "delete", "удалить": "delete",
-            "mv": "move", "переместить": "move",
-            "cp": "copy", "копировать": "copy", "скопировать": "copy",
-            "save": "export", "сохранить": "export",
-            "mr": "mark-read", "прочитано": "mark-read",
-            "mur": "mark-unread", "непрочитано": "mark-unread",
-            "mi": "mark-important", "важное": "mark-important",
-            "mni": "mark-not-important", "неважное": "mark-not-important",
-        }
-        cmd = alias_map.get(cmd, cmd)
+        from tep.screens._helpers import resolve_command
+        cmd, args = resolve_command(command)
 
         if cmd == "delete":
             return self._handle_delete(args)
@@ -1068,27 +1041,14 @@ class SearchResultsScreen(Screen):
     def _handle_move_or_copy(self, args: str, copy_only: bool) -> ScreenResult:
         """Move/copy search-result messages: 'move 1 3' → picker;
         'move 1 /1/Архив' → direct."""
+        from tep.screens._helpers import parse_indices_with_path
         verb_cmd = "copy" if copy_only else "move"
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
-        raw = args.replace(",", " ")
-        tokens = raw.split()
-
-        target_path = None
-        if tokens and (tokens[-1].startswith("/") or tokens[-1].startswith("..")):
-            target_path = tokens[-1]
-            tokens = tokens[:-1]
-
-        try:
-            indices = sorted(set(int(x) for x in tokens if x))
-        except ValueError:
-            writeln(red(f"Укажите номера писем, например: {verb_cmd} 1 3 [/путь]"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(page_items)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        valid, target_path = parse_indices_with_path(
+            args, len(page_items), f"{verb_cmd} 1 3 [/путь]")
+        if valid is None:
             return ScreenResult.none()
 
         client = self._get_client()
@@ -1172,23 +1132,12 @@ class SearchResultsScreen(Screen):
 
     def _handle_delete(self, args: str) -> ScreenResult:
         """Delete messages from search results by on-page indices."""
+        from tep.screens._helpers import parse_indices
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
-        # Parse indices
-        if args:
-            raw = args.replace(",", " ")
-            try:
-                indices = sorted(set(int(x) for x in raw.split() if x))
-            except ValueError:
-                writeln(red("Укажите номера писем, например: delete 1 3 5"))
-                return ScreenResult.none()
-        else:
-            indices = []
-
-        valid = [i for i in indices if 0 <= i < len(page_items)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        valid = parse_indices(args, len(page_items), "delete 1 3 5")
+        if valid is None:
             return ScreenResult.none()
 
         if len(valid) == 1:
@@ -1225,20 +1174,13 @@ class SearchResultsScreen(Screen):
     def _handle_set_seen(self, args: str, seen: bool) -> ScreenResult:
         """Mark selected search-result messages as read/unread.
         Source folders may differ; we group UIDs by folder and call set_seen_batch."""
+        from tep.screens._helpers import parse_indices
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
-        raw = args.replace(",", " ")
-        try:
-            indices = sorted(set(int(x) for x in raw.split() if x))
-        except ValueError:
-            cmd = "mark-read" if seen else "mark-unread"
-            writeln(red(f"Укажите номера писем, например: {cmd} 1 3"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(page_items)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        cmd = "mark-read" if seen else "mark-unread"
+        valid = parse_indices(args, len(page_items), f"{cmd} 1 3")
+        if valid is None:
             return ScreenResult.none()
 
         client = self._get_client()
@@ -1267,20 +1209,13 @@ class SearchResultsScreen(Screen):
 
     def _handle_set_flagged(self, args: str, flagged: bool) -> ScreenResult:
         """Mark selected search-result messages as important / not important."""
+        from tep.screens._helpers import parse_indices
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
-        raw = args.replace(",", " ")
-        try:
-            indices = sorted(set(int(x) for x in raw.split() if x))
-        except ValueError:
-            cmd = "mark-important" if flagged else "mark-not-important"
-            writeln(red(f"Укажите номера писем, например: {cmd} 1 3"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(page_items)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        cmd = "mark-important" if flagged else "mark-not-important"
+        valid = parse_indices(args, len(page_items), f"{cmd} 1 3")
+        if valid is None:
             return ScreenResult.none()
 
         client = self._get_client()
@@ -1311,27 +1246,14 @@ class SearchResultsScreen(Screen):
         'export 0 1 ~/path' → save into the given directory."""
         import os
         from tep.utils import message_eml_filename
+        from tep.screens._helpers import parse_indices_with_dir
 
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
-        raw = args.replace(",", " ")
-        tokens = raw.split()
-
-        dest_dir = None
-        if tokens and not tokens[-1].lstrip("-").isdigit():
-            dest_dir = tokens[-1]
-            tokens = tokens[:-1]
-
-        try:
-            indices = sorted(set(int(x) for x in tokens if x))
-        except ValueError:
-            writeln(red("Укажите номера писем, например: export 0 1 [путь]"))
-            return ScreenResult.none()
-
-        valid = [i for i in indices if 0 <= i < len(page_items)]
-        if not valid:
-            writeln(red("Нет писем с такими номерами"))
+        valid, dest_dir = parse_indices_with_dir(
+            args, len(page_items), "export 0 1 [путь]")
+        if valid is None:
             return ScreenResult.none()
 
         save_dir = os.path.expanduser(dest_dir or self.config.downloads_dir)

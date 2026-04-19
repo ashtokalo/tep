@@ -14,6 +14,7 @@ CLI_COMMANDS = {
     "mark-important", "mi",
     "mark-not-important", "mni",
     "discover",
+    "contacts-export", "contacts-import", "contacts-search", "contacts-clear",
 }
 
 
@@ -93,8 +94,12 @@ def _interactive(start_path: str | None = None):
 def _cli(args, fmt="text"):
     """Run a single CLI command."""
     if args and args[0] == "discover":
-        from tep.cli import run_cli_discover
-        return run_cli_discover(args[1:], fmt)
+        from tep.cli.discover import run as run_discover
+        return run_discover(args[1:], fmt)
+
+    if args and args[0].startswith("contacts-"):
+        from tep.cli.contacts import run as run_contacts
+        return run_contacts(args[0], args[1:], fmt)
 
     config = Config()
     if not config.load():
@@ -106,6 +111,7 @@ def _cli(args, fmt="text"):
 
     from tep.cli import run_cli
     return run_cli(args, config, fmt)
+
 
 
 def _print_help():
@@ -140,6 +146,9 @@ def _print_help():
   tep grep "regex"              клиентский regex-поиск по From/Subject
   tep grep "regex" /1/Входящие  то же в конкретной папке
   tep discover user@example.com автоопределение серверов для email
+  tep contacts-export           экспорт адресной книги (json/vcard)
+  tep contacts-import file      импорт адресной книги (json/vcard)
+  tep contacts-search "запрос"  поиск по адресной книге
 
 Глобальные опции:
   -f, --format json|text    формат вывода (по умолчанию json)

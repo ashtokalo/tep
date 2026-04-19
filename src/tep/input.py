@@ -23,6 +23,7 @@ KEY_END = "end"
 KEY_DELETE = "delete"
 KEY_CTRL_LEFT = "ctrl_left"
 KEY_CTRL_RIGHT = "ctrl_right"
+KEY_SHIFT_TAB = "shift_tab"
 
 _fd = sys.stdin.fileno()
 
@@ -49,10 +50,14 @@ def _read_byte() -> int:
     return os.read(_fd, 1)[0]
 
 
-def wait_for_key(timeout: float = 1.0) -> bool:
-    """Wait up to timeout seconds for a keypress. Returns True if key is available."""
-    r, _, _ = select.select([_fd], [], [], timeout)
-    return bool(r)
+def wait_for_key(timeout: float = 1.0, extra_fds: list | None = None) -> bool:
+    """Wait up to timeout seconds for a keypress or extra_fds activity.
+    Returns True if stdin has a key available."""
+    fds = [_fd]
+    if extra_fds:
+        fds.extend(extra_fds)
+    r, _, _ = select.select(fds, [], [], timeout)
+    return _fd in r
 
 
 def _has_byte(timeout: float = 0) -> bool:
@@ -117,6 +122,8 @@ def read_key() -> str:
                 return KEY_HOME
             if b3 == 0x46:  # F
                 return KEY_END
+            if b3 == 0x5A:  # Z — Shift+Tab
+                return KEY_SHIFT_TAB
             if b3 == 0x33:  # 3 — Delete: \x1b[3~
                 _read_byte()  # consume ~
                 return KEY_DELETE
@@ -202,10 +209,13 @@ def confirm(message: str) -> bool:
     return result
 
 
-def read_input_cooked(prompt: str, prefill: str | None = None) -> str | None:
-    """Read a line with full editing. Returns None if cancelled."""
+def read_input_cooked(prompt: str, prefill: str | None = None,
+                      completer: "callable | None" = None) -> str | None:
+    """Read a line with full editing. Returns None if cancelled.
+    completer: optional callback(text) -> list[str] for Tab completion."""
     from tep.line_editor import LineEditor
-    return LineEditor().read(prompt, prefill=prefill or "")
+    return LineEditor().read(prompt, prefill=prefill or "",
+                             completer=completer)
 
 
 def read_password(prompt: str = "Пароль: ") -> str | None:

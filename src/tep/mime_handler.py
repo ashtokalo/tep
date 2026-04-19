@@ -37,6 +37,7 @@ class ParsedMessage:
         self.pgp_encrypted: bool = False
         self.pgp_signed_data: bytes | None = None
         self.pgp_signature: bytes | None = None
+        self.pgp_inline_blocks: list[tuple[str, str]] | None = None  # inline PGP
         self.signature_status: str = ""   # set by reader
         self.signature_info: str = ""     # key uid etc.
 
@@ -133,6 +134,88 @@ def _decrypt_pgp_message(msg: Message, parsed: ParsedMessage) -> Message | None:
         return None
 
 
+import re
+
+_INLINE_SIGNED_RE = re.compile(
+    r"-----BEGIN PGP SIGNED MESSAGE-----.*?-----END PGP SIGNATURE-----",
+    re.DOTALL,
+)
+_INLINE_ENCRYPTED_RE = re.compile(
+    r"-----BEGIN PGP MESSAGE-----.*?-----END PGP MESSAGE-----",
+    re.DOTALL,
+)
+
+
+def _handle_inline_pgp(text: str, parsed: ParsedMessage) -> str:
+    """Process inline PGP blocks in text body. Modifies parsed in-place,
+    returns text with PGP blocks replaced by their plaintext."""
+    try:
+        from tep.services.gpg import gpg_available
+        if not gpg_available():
+            return text
+    except Exception:
+        return text
+
+    result = text
+
+    # Process signed blocks
+    for match in _INLINE_SIGNED_RE.finditer(text):
+        block = match.group(0)
+        parsed.pgp_signed = True
+        # Store first block for manual verify via `v`
+        if not parsed.pgp_inline_blocks:
+            parsed.pgp_inline_blocks = []
+        parsed.pgp_inline_blocks.append(("signed", block))
+
+    # Process encrypted blocks
+    for match in _INLINE_ENCRYPTED_RE.finditer(text):
+        block = match.group(0)
+        parsed.pgp_encrypted = True
+        if not parsed.pgp_inline_blocks:
+            parsed.pgp_inline_blocks = []
+        parsed.pgp_inline_blocks.append(("encrypted", block))
+
+        # Try to decrypt
+        try:
+            from tep.services.gpg import decrypt_inline
+            plain, info = decrypt_inline(block)
+            if plain:
+                result = result.replace(block, plain)
+                if info.get("signed"):
+                    parsed.pgp_signed = True
+                    if info["valid"]:
+                        parsed.signature_status = "подтверждена"
+                        if info.get("uid"):
+                            parsed.signature_info = info["uid"]
+                    else:
+                        parsed.signature_status = "недействительна"
+        except Exception:
+            pass
+
+    return result
+
+
+def parse_raw_eml(raw: bytes) -> Message:
+    """Parse raw email bytes, handling mbox/Thunderbird preamble.
+    Some .eml files exported from Thunderbird/Evolution start with
+    'X-Mozilla-Keys:' or 'From ...' lines before the real headers.
+    This strips such preambles before parsing."""
+    import email as _email
+    # Detect mbox-style preamble: if the parsed message has no From/To/Subject
+    # but body contains real headers, try to find the real start
+    msg = _email.message_from_bytes(raw)
+    if not msg.get("From") and not msg.get("Subject"):
+        text = raw.decode("latin-1", errors="replace")
+        # Look for first standard email header after preamble
+        for header in ("Return-path:", "Return-Path:", "Received:",
+                       "From:", "Date:", "MIME-Version:"):
+            idx = text.find(f"\n{header}")
+            if idx >= 0:
+                msg = _email.message_from_bytes(raw[idx + 1:])
+                break
+    return msg
+
+
 def parse_message(msg: Message) -> ParsedMessage:
     """Parse email.message.Message into structured ParsedMessage."""
     parsed = ParsedMessage()
@@ -175,6 +258,10 @@ def parse_message(msg: Message) -> ParsedMessage:
                 parsed.text_body = _decode_payload(part)
             elif ct == "text/html" and not parsed.html_body:
                 parsed.html_body = _decode_payload(part)
+
+    # Handle inline PGP in text body (not PGP/MIME)
+    if parsed.text_body and not parsed.pgp_signed and not parsed.pgp_encrypted:
+        parsed.text_body = _handle_inline_pgp(parsed.text_body, parsed)
 
     # If we have HTML but no plain text, and there's an HTML body,
     # add it as a viewable attachment for the user

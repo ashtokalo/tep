@@ -275,11 +275,19 @@ class ImapClient:
             return "Нет данных для переподключения"
         return self.connect(self._server, self._port, self._login, self._password)
 
-    def connect(self, server: str, port: int, login: str, password: str) -> str | None:
+    def connect(self, server: str, port: int, login: str, password: str,
+                timeout: int = 15) -> str | None:
         """Connect and login. Returns error message or None on success."""
         try:
-            ctx = ssl.create_default_context()
-            self._conn = imaplib.IMAP4_SSL(server, port, ssl_context=ctx)
+            import socket
+            prev_timeout = socket.getdefaulttimeout()
+            socket.setdefaulttimeout(timeout)
+            try:
+                ctx = ssl.create_default_context()
+                self._conn = imaplib.IMAP4_SSL(server, port, ssl_context=ctx)
+            finally:
+                socket.setdefaulttimeout(prev_timeout)
+            self._conn.socket().settimeout(timeout)
             self._conn.login(login, password)
             self._server = server
             self._port = port
@@ -296,7 +304,11 @@ class ImapClient:
     def disconnect(self):
         if self._conn:
             try:
-                self._conn.logout()
+                self._conn.socket().shutdown(2)
+            except Exception:
+                pass
+            try:
+                self._conn.socket().close()
             except Exception:
                 pass
             self._conn = None
@@ -684,7 +696,8 @@ class ImapClient:
                 return None
             if isinstance(data[0], tuple):
                 raw = data[0][1]
-                return email.message_from_bytes(raw)
+                from tep.mime_handler import parse_raw_eml
+                return parse_raw_eml(raw)
             return None
         except Exception as e:
             logger.error("Failed to fetch message %s: %s", uid, e)

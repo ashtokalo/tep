@@ -107,30 +107,207 @@ class App:
         # IMAP IDLE watcher
         from tep.idle import IdleWatcher
         self._idle = IdleWatcher()
+        # Background fetch manager
+        from tep import bg_fetch
+        self.bg = bg_fetch.BgFetchManager()
+        bg_fetch.instance = self.bg
+        # Periodic sync timer
+        import time as _time
+        self._last_sync_time: float = 0
+        self._sync_interval: float = 60  # seconds
 
-    def _connect_all(self):
-        """Connect to all configured accounts. Per-account errors are stored
-        in self.connection_errors and shown in the accounts screen."""
-        if not hasattr(self, "connection_errors"):
-            self.connection_errors: dict[int, str] = {}
+    def _start_connections(self):
+        """Start connecting to all accounts in background threads."""
         for acc in self.config.accounts:
             aid = acc.get("id", 0)
-            if aid not in self.connections:
-                if not acc.get("password"):
-                    self.connection_errors[aid] = "пароль не указан"
-                    logger.warning("No password for account %s", acc.get("name"))
-                    continue
-                client = ImapClient()
-                err = client.connect(
-                    acc["imap_server"], int(acc.get("imap_port", 993)),
-                    acc["login"], acc["password"],
-                )
-                if err:
-                    self.connection_errors[aid] = err
-                    logger.error("Failed to connect to %s: %s", acc.get("name"), err)
-                else:
-                    self.connections[aid] = client
-                    self.connection_errors.pop(aid, None)
+            if aid in self.connections:
+                continue
+            if not acc.get("password"):
+                self.connection_errors[aid] = "пароль не указан"
+                continue
+            key = ("connect", aid)
+            self.bg.submit(key, self._connect_one, acc)
+
+    def _connect_one(self, acc: dict) -> dict:
+        """Connect to one account (runs in background thread)."""
+        aid = acc.get("id", 0)
+        client = ImapClient()
+        err = client.connect(
+            acc["imap_server"], int(acc.get("imap_port", 993)),
+            acc["login"], acc["password"],
+        )
+        return {"account_id": aid, "client": client if not err else None,
+                "error": err, "name": acc.get("name", "?")}
+
+    def _handle_bg_results(self):
+        """Process completed background tasks."""
+        items = self.bg.poll()
+        if not items:
+            return False
+        changed = False
+        for key, result, error in items:
+            if key[0] == "connect":
+                self._on_connect_done(result, error)
+                changed = True
+            elif key[0] == "sync":
+                if not error and result:
+                    self._on_sync_done(result)
+                changed = True
+            else:
+                # Notify screens about completed fetch tasks
+                changed |= self._deliver_to_screen(key, result, error)
+        return changed
+
+    def _on_connect_done(self, result, error):
+        """Handle completed connection task."""
+        if error or not result:
+            return
+        aid = result["account_id"]
+        client = result["client"]
+        err = result["error"]
+        if err or not client:
+            self.connection_errors[aid] = err or "неизвестная ошибка"
+            logger.error("Failed to connect to %s: %s", result["name"], err)
+        else:
+            self.connections[aid] = client
+            self.connection_errors.pop(aid, None)
+            # Start IDLE for this account
+            acc = self.config.get_account(aid)
+            if acc:
+                self._idle.start_one(acc, self._on_new_mail)
+            # Proactive sync: folders + INBOX right after connect
+            self._sync_account(aid)
+            # Invalidate screens that were waiting for this connection
+            for screen in self._stack:
+                if getattr(screen, "account_id", None) == aid:
+                    if hasattr(screen, "invalidate_full"):
+                        screen.invalidate_full()
+                    elif hasattr(screen, "invalidate"):
+                        screen.invalidate()
+                # AccountsScreen shows all accounts
+                if hasattr(screen, "_unseen_counts"):
+                    if hasattr(screen, "invalidate"):
+                        screen.invalidate()
+
+    def _sync_account(self, aid: int):
+        """Start background sync for an account: folders + INBOX UIDs + page 1 headers.
+        Uses a SEPARATE IMAP connection to avoid conflicts with IDLE."""
+        acc = self.config.get_account(aid)
+        if not acc or not acc.get("password"):
+            return
+        key = ("sync", aid)
+        if self.bg.is_pending(key):
+            return
+        self.bg.submit(key, self._sync_account_bg, aid, acc)
+
+    def _sync_account_bg(self, aid, acc):
+        """Runs in background thread with its own IMAP connection."""
+        client = ImapClient()
+        err = client.connect(
+            acc["imap_server"], int(acc.get("imap_port", 993)),
+            acc["login"], acc["password"],
+        )
+        if err:
+            logger.error("sync connect failed for %s: %s", acc.get("name"), err)
+            return None
+        try:
+            # Refresh folders
+            folders = client.get_folders()
+            client.refresh_folder_counts(folders)
+
+            # Find INBOX
+            inbox_uids = []
+            inbox_headers = []
+            inbox_raw = None
+            for f in folders:
+                if f.raw_name.upper() == "INBOX" or f.name.upper() in (
+                        "INBOX", "ВХОДЯЩИЕ"):
+                    inbox_raw = f.raw_name
+                    break
+            if inbox_raw:
+                inbox_uids = client.get_message_uids(inbox_raw)
+                from tep.display import PAGE_SIZE
+                page_uids = inbox_uids[:PAGE_SIZE]
+                if page_uids:
+                    inbox_headers = client.fetch_headers(inbox_raw, page_uids)
+
+            return {
+                "account_id": aid,
+                "folders": folders,
+                "inbox_raw": inbox_raw,
+                "inbox_uids": inbox_uids,
+                "inbox_headers": inbox_headers,
+            }
+        except Exception as e:
+            logger.error("sync failed for %s: %s", acc.get("name"), e)
+            return None
+        finally:
+            client.disconnect()
+
+    def _on_sync_done(self, result):
+        """Process completed account sync."""
+        if not result:
+            return
+        aid = result["account_id"]
+        folders = result["folders"]
+        inbox_raw = result["inbox_raw"]
+        inbox_uids = result["inbox_uids"]
+        inbox_headers = result["inbox_headers"]
+
+        # Update folders cache
+        if folders and self.cache:
+            self.cache.set_folders(aid, [
+                {"name": f.name, "raw_name": f.raw_name,
+                 "unseen": f.unseen, "total": f.total}
+                for f in folders
+            ])
+
+        # Update INBOX UIDs cache
+        if inbox_raw and inbox_uids and self.cache:
+            self.cache.set_folder_uids(aid, inbox_raw, inbox_uids)
+
+        # Update INBOX headers cache
+        if inbox_raw and inbox_headers and self.cache:
+            self.cache.set_messages(aid, inbox_raw, [
+                {"uid": m.uid, "sender": m.sender, "subject": m.subject,
+                 "date": m.date, "unread": m.unread,
+                 "flagged": m.flagged, "has_attachments": getattr(m, "has_attachments", False),
+                 "size": m.size, "preview": getattr(m, "preview", "")}
+                for m in inbox_headers
+            ])
+            # Collect contacts
+            from tep.cache import extract_addresses
+            addrs = extract_addresses(*(m.sender for m in inbox_headers))
+            if addrs:
+                self.cache.add_contacts(addrs)
+
+        # Invalidate visible screens
+        for screen in self._stack:
+            if getattr(screen, "account_id", None) == aid:
+                if hasattr(screen, "invalidate_full"):
+                    screen.invalidate_full()
+                elif hasattr(screen, "invalidate"):
+                    screen.invalidate()
+            if hasattr(screen, "_unseen_counts"):
+                if hasattr(screen, "invalidate"):
+                    screen.invalidate()
+
+    def _periodic_sync(self):
+        """Start sync for all connected accounts if interval elapsed."""
+        import time as _time
+        now = _time.time()
+        if now - self._last_sync_time < self._sync_interval:
+            return
+        self._last_sync_time = now
+        for aid in list(self.connections):
+            self._sync_account(aid)
+
+    def _deliver_to_screen(self, key, result, error) -> bool:
+        """Deliver a background task result to the screen that requested it."""
+        screen = self._current_screen()
+        if not screen or not hasattr(screen, "on_bg_result"):
+            return False
+        return screen.on_bg_result(key, result, error)
 
     def _on_new_mail(self, account_id: int, change_type: str = "structure"):
         """Callback from IDLE watcher (runs in background thread).
@@ -139,6 +316,7 @@ class App:
         self._new_mail_accounts[account_id] = change_type
 
     def _disconnect_all(self):
+        self.bg.shutdown()
         self._idle.stop()
         for client in self.connections.values():
             client.disconnect()
@@ -313,6 +491,7 @@ class App:
             screen.get_breadcrumb(),
             getattr(screen, "page", 0),
             getattr(screen, "total_pages", 0),
+            screen.get_loading_text(),
         )
 
     def _handle_result(self, result: ScreenResult):
@@ -478,12 +657,13 @@ class App:
         if not acc:
             return
 
-        gpg_key = acc.get("gpg_key", "")
+        from tep.screens._helpers import gpg_defaults, send_from_result, handle_send_result
+        gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
         result = compose_interactive(self.config,
                                      signature=acc.get("signature", ""),
                                      gpg_key=gpg_key,
-                                     gpg_sign_default=bool(gpg_key and acc.get("gpg_sign_all")),
-                                     gpg_attach_key_default=bool(gpg_key and acc.get("gpg_attach_key")))
+                                     gpg_sign_default=gpg_sign,
+                                     gpg_attach_key_default=gpg_attach)
         if not result:
             return
 
@@ -498,18 +678,8 @@ class App:
             return
 
         imap = self.connections.get(account_id)
-        err = send_message(acc, imap, result["to"], result["cc"],
-                         result["subject"], result["body"],
-                         result.get("attachments"), result.get("bcc"),
-                         result.get("priority", False),
-                         result.get("read_receipt", False),
-                         result.get("gpg_sign", False),
-                         result.get("gpg_encrypt", False),
-                         result.get("gpg_attach_key", False))
-        if err:
-            writeln(red(err))
-        else:
-            writeln("Отправлено!")
+        err = send_from_result(acc, imap, result)
+        handle_send_result(err)
 
     def _handle_cd(self, path: str):
         """Navigate to path. Absolute paths start with /:
@@ -644,24 +814,35 @@ class App:
         """Main application loop."""
         from tep.screens.accounts import AccountsScreen
 
-        self._connect_all()
+        # Push screens FIRST (from cache), then start connections in background
         self._push(AccountsScreen(self.config, self.connections, self.cache,
                                   self.connection_errors))
         self._navigate_to_start_path()
-        # IDLE started after first render to not block startup
-        self._idle.start(self.config.accounts, self._on_new_mail)
+        self._start_connections()
 
         with RawTerminal():
             self._render_current()
 
             while True:
                 try:
-                    # Wait for keypress with timeout — allows checking IDLE notifications
-                    if not wait_for_key(2.0):
+                    # Wait for keypress with timeout — also wakes on bg task completion
+                    if not wait_for_key(2.0, extra_fds=[self.bg.notify_fd]):
                         # No keypress — check for background updates
+                        self._periodic_sync()
+                        if self._handle_bg_results():
+                            self._render_current()
                         if self._new_mail_accounts:
                             self._handle_new_mail_notification()
                             self._render_current()
+                        continue
+
+                    # Check bg results first (connection may have completed)
+                    if self._handle_bg_results():
+                        self._render_current()
+
+                    # Check if it was just a bg wake-up, not a real keypress
+                    from tep.input import _has_byte
+                    if not _has_byte(0):
                         continue
 
                     key = read_key()

@@ -103,6 +103,76 @@ def inspect_key_file(data: bytes) -> list[dict]:
         return []
 
 
+def verify_inline(signed_text: str) -> dict:
+    """Verify inline PGP signed text (-----BEGIN PGP SIGNED MESSAGE-----).
+
+    Returns {"valid": bool, "key_id": str, "uid": str, "error": str,
+             "plaintext": str}.
+    """
+    try:
+        out = subprocess.run(
+            ["gpg", "--verify", "--status-fd", "2", "--output", "-"],
+            input=signed_text.encode("utf-8"),
+            capture_output=True, timeout=_TIMEOUT,
+        )
+        result = {"valid": False, "key_id": "", "uid": "", "error": "",
+                  "plaintext": ""}
+        # plaintext is the content without signature wrapper
+        if out.stdout:
+            result["plaintext"] = out.stdout.decode("utf-8", errors="replace")
+        for line in out.stderr.decode("utf-8", errors="replace").splitlines():
+            if "GOODSIG" in line:
+                result["valid"] = True
+                tail = line.split("GOODSIG", 1)[1].strip()
+                parts = tail.split(None, 1)
+                result["key_id"] = parts[0] if parts else ""
+                result["uid"] = parts[1] if len(parts) > 1 else ""
+            elif "BADSIG" in line:
+                result["error"] = "bad_signature"
+            elif "NO_PUBKEY" in line:
+                result["error"] = "no_key"
+                tail = line.split("NO_PUBKEY", 1)[1].strip()
+                result["key_id"] = tail.split()[0] if tail else ""
+            elif "ERRSIG" in line:
+                result["error"] = "no_key"
+        return result
+    except Exception as e:
+        return {"valid": False, "key_id": "", "uid": "", "error": str(e),
+                "plaintext": ""}
+
+
+def decrypt_inline(encrypted_text: str) -> tuple[str | None, dict]:
+    """Decrypt inline PGP message (-----BEGIN PGP MESSAGE-----).
+
+    Returns (plaintext_or_None, info).
+    info keys: signed (bool), valid (bool), key_id (str), uid (str).
+    """
+    try:
+        out = subprocess.run(
+            ["gpg", "--decrypt", "--status-fd", "2"],
+            input=encrypted_text.encode("utf-8"),
+            capture_output=True, timeout=_TIMEOUT,
+        )
+        info = {"signed": False, "valid": False, "key_id": "", "uid": ""}
+        for line in out.stderr.decode("utf-8", errors="replace").splitlines():
+            if "GOODSIG" in line:
+                info["signed"] = True
+                info["valid"] = True
+                tail = line.split("GOODSIG", 1)[1].strip()
+                parts = tail.split(None, 1)
+                info["key_id"] = parts[0] if parts else ""
+                info["uid"] = parts[1] if len(parts) > 1 else ""
+            elif "BADSIG" in line:
+                info["signed"] = True
+                info["valid"] = False
+        if out.returncode == 0 and out.stdout:
+            return out.stdout.decode("utf-8", errors="replace"), info
+        return None, info
+    except Exception as e:
+        logger.error("gpg inline decrypt error: %s", e)
+        return None, {"signed": False, "valid": False, "key_id": "", "uid": ""}
+
+
 def has_public_key(email: str) -> bool:
     """Check if we have a public key for this email."""
     try:

@@ -50,12 +50,14 @@ def screen_active() -> bool:
 PAGE_SIZE = 10  # items 0-9
 
 
-def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0):
+def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0,
+                      loading: str = ""):
     """Print the breadcrumb prompt line. Always direct to stdout (interactive)."""
     path = "/" + "/".join(parts) if parts else "/"
     if total_pages > 1:
         path += f"  стр. {page + 1} из {total_pages}"
-    prompt = f"{bold(path)} {bold(cyan('?'))} "
+    loading_part = f" {yellow(loading)}" if loading else ""
+    prompt = f"{bold(path)}{loading_part} {bold(cyan('?'))} "
     sys.stdout.write(prompt)
     sys.stdout.flush()
 
@@ -112,8 +114,10 @@ def render_status(text: str):
         _screen_buf = []  # restart fresh buffer for actual content
 
 
-def render_hint(text: str):
-    """Render hint line left-aligned in dim, with a blank line above."""
+def render_hint(text: str, loading: str = ""):
+    """Render hint line left-aligned in dim, with a blank line above.
+    loading parameter kept for API compatibility but indicator is now
+    in the breadcrumb prompt."""
     _out("\033[K\r\n")  # blank line separator
     _out(dim(text) + "\033[K\r\n")
 

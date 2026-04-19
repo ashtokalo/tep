@@ -56,31 +56,16 @@ class AccountsScreen(Screen):
         return items
 
     def _load_unseen(self):
-        """Load unseen counts: from cache instantly, IMAP only if cache empty."""
-        has_cache = False
+        """Load unseen counts from cache. Never blocks on IMAP —
+        counts update when connections complete in background."""
         for acc in self.config.accounts:
             aid = acc.get("id", 0)
             cached_folders = self.cache.get_folders(aid)
             if cached_folders:
-                has_cache = True
                 for folder in cached_folders:
                     if folder.get("raw_name", "").upper() == "INBOX":
                         self._unseen_counts[aid] = folder.get("unseen", 0)
                         break
-
-        if has_cache:
-            return
-
-        # No cache — load from IMAP
-        render_status("Проверка новых писем...")
-        for acc in self.config.accounts:
-            aid = acc.get("id", 0)
-            if aid in self.connections and self.connections[aid].connected:
-                try:
-                    count = self.connections[aid].get_unseen_count("INBOX")
-                    self._unseen_counts[aid] = count
-                except Exception:
-                    self._unseen_counts[aid] = 0
 
     def get_breadcrumb(self) -> list[str]:
         return []
@@ -130,6 +115,9 @@ class AccountsScreen(Screen):
                 self.config, self.connections, self.cache,
             ))
         return ScreenResult.none()
+
+    def invalidate(self):
+        self._loaded = False
 
     def get_hint(self) -> str:
         return "q-выход  h-помощь"

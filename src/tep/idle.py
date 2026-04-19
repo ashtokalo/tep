@@ -25,10 +25,21 @@ class IdleWatcher:
         """Start watching all accounts. on_new_mail(account_id) is called on new mail."""
         self._callback = on_new_mail
         for acc in accounts:
-            aid = acc.get("id", 0)
-            w = _AccountWatcher(aid, acc, on_new_mail)
-            self._watchers[aid] = w
-            w.start()
+            self.start_one(acc, on_new_mail)
+
+    def start_one(self, acc: dict, on_new_mail=None):
+        """Start watching a single account."""
+        if on_new_mail:
+            self._callback = on_new_mail
+        aid = acc.get("id", 0)
+        if aid in self._watchers:
+            return
+        cb = self._callback
+        if not cb:
+            return
+        w = _AccountWatcher(aid, acc, cb)
+        self._watchers[aid] = w
+        w.start()
 
     def stop(self):
         """Stop all watchers."""

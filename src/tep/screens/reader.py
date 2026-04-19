@@ -63,23 +63,70 @@ class ReaderScreen(Screen):
             self._account_name = acc.get("name", acc.get("login", "?"))
 
     def _load_message(self):
-        """Fetch and parse the full message."""
-        render_status("Загрузка письма...")
+        """Load message. Try body cache first, then background IMAP fetch."""
+        uid = self.msg_info.uid
+
+        # Try body cache
+        if self.cache:
+            raw = self.cache.get_message_body(
+                self.account_id, self.folder_raw, uid)
+            if raw:
+                import email
+                from tep.mime_handler import parse_raw_eml
+                msg = parse_raw_eml(raw)
+                self._on_message_loaded(msg)
+                return
+
+        # No cache — show headers immediately, fetch in background
         client = self.connections.get(self.account_id)
         if not client:
             self._parsed = ParsedMessage()
             self._parsed.text_body = "(нет подключения)"
+            self._parsed.from_addr = self.msg_info.sender
+            self._parsed.subject = self.msg_info.subject
+            self._parsed.signature_status = "нет"
             self._build_lines()
             return
+
+        self._parsed = ParsedMessage()
+        self._parsed.from_addr = self.msg_info.sender
+        self._parsed.subject = self.msg_info.subject
+        self._parsed.date = self.msg_info.date
+        self._parsed.text_body = ""
+        self._parsed.signature_status = "нет"
+        self._build_lines()
+
+        from tep.bg_fetch import instance as bg
+        if bg:
+            self._bg_loading = True
+            key = ("message", self.account_id, self.folder_raw, uid)
+            bg.submit(key, self._fetch_message_bg, client)
+
+    def _fetch_message_bg(self, client):
+        """Fetch and parse message in background thread."""
         msg = client.fetch_message(self.folder_raw, self.msg_info.uid)
         if not msg:
-            self._parsed = ParsedMessage()
-            self._parsed.text_body = "(не удалось загрузить письмо)"
-            self._build_lines()
-            return
-        self._raw_msg = msg
+            return None
         try:
             client.mark_seen(self.msg_info.uid)
+        except Exception:
+            pass
+        return msg
+
+    def _on_message_loaded(self, msg):
+        """Process fetched message (called from on_bg_result or cache hit)."""
+        self._raw_msg = msg
+
+        # Cache the raw bytes for next time
+        if self.cache:
+            try:
+                self.cache.set_message_body(
+                    self.account_id, self.folder_raw,
+                    self.msg_info.uid, msg.as_bytes())
+            except Exception:
+                pass
+
+        try:
             self._parsed = parse_message(msg)
         except Exception as e:
             logger.error("Failed to parse message: %s", e)
@@ -87,6 +134,18 @@ class ReaderScreen(Screen):
             self._parsed.subject = self.msg_info.subject
             self._parsed.from_addr = self.msg_info.sender
             self._parsed.text_body = f"(ошибка разбора письма: {e})"
+
+        # Collect contacts
+        if self.cache and self._parsed:
+            from tep.cache import extract_addresses
+            p = self._parsed
+            addrs = extract_addresses(
+                p.from_addr, p.to_addr, p.cc_addr,
+                self._raw_msg.get("Bcc", "") if self._raw_msg else "",
+                self._raw_msg.get("Reply-To", "") if self._raw_msg else "",
+            )
+            if addrs:
+                self.cache.add_contacts(addrs)
 
         # Determine signature status
         p = self._parsed
@@ -101,6 +160,18 @@ class ReaderScreen(Screen):
             p.signature_status = "нет"
 
         self._build_lines()
+
+    def on_bg_result(self, key, result, error) -> bool:
+        if (key[0] == "message" and key[1] == self.account_id
+                and len(key) > 3 and key[3] == self.msg_info.uid):
+            self._bg_loading = False
+            if result:
+                self._on_message_loaded(result)
+            else:
+                self._parsed.text_body = "(не удалось загрузить письмо)"
+                self._build_lines()
+            return True
+        return False
 
     def _build_lines(self):
         """Build display lines from parsed message."""
@@ -156,11 +227,29 @@ class ReaderScreen(Screen):
     def _verify_signature(self):
         """Run GPG verification on the parsed message signature."""
         p = self._parsed
-        if not p or not p.pgp_signed or not p.pgp_signed_data or not p.pgp_signature:
+        if not p or not p.pgp_signed:
             return
-        from tep.services.gpg import verify_mime
-        result = verify_mime(p.pgp_signed_data, p.pgp_signature)
-        self._last_verify_result = result
+
+        # PGP/MIME verification
+        if p.pgp_signed_data and p.pgp_signature:
+            from tep.services.gpg import verify_mime
+            result = verify_mime(p.pgp_signed_data, p.pgp_signature)
+            self._last_verify_result = result
+            self._apply_verify_result(result)
+            return
+
+        # Inline PGP verification
+        if p.pgp_inline_blocks:
+            from tep.services.gpg import verify_inline
+            for btype, block in p.pgp_inline_blocks:
+                if btype == "signed":
+                    result = verify_inline(block)
+                    self._last_verify_result = result
+                    self._apply_verify_result(result)
+                    return  # use first signed block for status
+
+    def _apply_verify_result(self, result: dict):
+        p = self._parsed
         if result["valid"]:
             p.signature_status = "подтверждена"
             if result.get("uid"):
@@ -210,7 +299,7 @@ class ReaderScreen(Screen):
         if remaining > 0:
             writeln(dim(f"-- ещё {remaining} строк (j/↓/Space) --"))
 
-        render_hint(self.get_hint())
+        render_hint(self.get_hint(), self.get_loading_text())
 
     def _visible_line_count(self) -> int:
         """How many logical lines fit on screen from current offset."""
@@ -267,28 +356,8 @@ class ReaderScreen(Screen):
         return cmd + " "
 
     def handle_command(self, command: str) -> ScreenResult:
-        parts = command.strip().split(None, 1)
-        cmd = parts[0] if parts else ""
-        args = parts[1].strip() if len(parts) > 1 else ""
-
-        # Resolve first word
-        resolved = cmd.lower()
-        # Check common aliases
-        alias_map = {
-            "всем": "reply-all",
-            "ответить": "reply",
-            "del": "delete", "удалить": "delete",
-            "переслать": "forward",
-            "сохранить": "export", "save": "export",
-            "mv": "move", "переместить": "move",
-            "cp": "copy", "копировать": "copy", "скопировать": "copy",
-            "написать": "compose", "new": "compose",
-            "mr": "mark-read", "прочитано": "mark-read",
-            "mur": "mark-unread", "непрочитано": "mark-unread",
-            "mi": "mark-important", "важное": "mark-important",
-            "mni": "mark-not-important", "неважное": "mark-not-important",
-        }
-        resolved = alias_map.get(resolved, resolved)
+        from tep.screens._helpers import resolve_command
+        resolved, args = resolve_command(command)
 
         if resolved == "reply-all":
             return self._handle_reply(reply_all=True)
@@ -506,18 +575,19 @@ class ReaderScreen(Screen):
                           attachments: list[tuple[str, bytes]] | None = None,
                           ) -> ScreenResult:
         """Interactive compose with header input + editor + preview menu."""
-        from tep.services.compose import compose_interactive, send_message
+        from tep.screens._helpers import gpg_defaults, send_from_result, handle_send_result
+        from tep.services.compose import compose_interactive
         acc = self.config.get_account(self.account_id)
         if not acc:
             return ScreenResult.none()
 
-        gpg_key = acc.get("gpg_key", "")
+        gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
         result = compose_interactive(self.config, to, cc, subject, body,
                                      attachments=attachments,
                                      signature=acc.get("signature", ""),
                                      gpg_key=gpg_key,
-                                     gpg_sign_default=bool(gpg_key and acc.get("gpg_sign_all")),
-                                     gpg_attach_key_default=bool(gpg_key and acc.get("gpg_attach_key")))
+                                     gpg_sign_default=gpg_sign,
+                                     gpg_attach_key_default=gpg_attach)
         if not result:
             return ScreenResult.none()
 
@@ -532,28 +602,33 @@ class ReaderScreen(Screen):
             return ScreenResult.none()
 
         imap = self.connections.get(self.account_id)
-        err = send_message(acc, imap, result["to"], result["cc"],
-                         result["subject"], result["body"],
-                         result.get("attachments"), result.get("bcc"),
-                         result.get("priority", False),
-                         result.get("read_receipt", False),
-                         result.get("gpg_sign", False),
-                         result.get("gpg_encrypt", False),
-                         result.get("gpg_attach_key", False))
-        if err:
-            writeln(red(err))
-        else:
-            writeln("Отправлено!")
-        return ScreenResult.none()
+        err = send_from_result(acc, imap, result)
+        return handle_send_result(err)
 
     def _fetch_by_index(self, idx: int) -> MessageInfo | None:
-        """Fetch message header by index in all_uids."""
+        """Get message header by index — from cache first, IMAP as fallback."""
         if not self.all_uids or idx < 0 or idx >= len(self.all_uids):
             return None
+        uid = self.all_uids[idx]
+        uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
+
+        # Try cache first
+        if self.cache:
+            cached = self.cache.get_messages_by_uids(
+                self.account_id, self.folder_raw, [uid_str])
+            if uid_str in cached:
+                m = cached[uid_str]
+                return MessageInfo(
+                    m["uid"], m["sender"], m["subject"], m["date"],
+                    m["unread"], m.get("flagged", False),
+                    m.get("has_attachments", False),
+                    m["size"], preview=m.get("preview", ""),
+                )
+
+        # Fallback to IMAP
         client = self.connections.get(self.account_id)
         if not client:
             return None
-        uid = self.all_uids[idx]
         msgs = client.fetch_headers(self.folder_raw, [uid])
         return msgs[0] if msgs else None
 

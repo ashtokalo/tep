@@ -28,6 +28,7 @@ class SettingsScreen(Screen):
         preview_status = green("вкл") if self.config.message_list_preview else "выкл"
         rows = [
             "Управление аккаунтами",
+            "Контакты",
             f"Папка загрузок: {self.config.downloads_dir}",
             f"Внешний редактор: {self.config.get_editor()}",
             f"Превью писем: {preview_status}",
@@ -41,10 +42,12 @@ class SettingsScreen(Screen):
                 self.config, self.connections,
             ))
         if key == "1":
-            return self._edit_downloads()
+            return ScreenResult.push(ContactsScreen(self.cache))
         if key == "2":
-            return self._edit_editor()
+            return self._edit_downloads()
         if key == "3":
+            return self._edit_editor()
+        if key == "4":
             return self._toggle_preview()
         return ScreenResult.none()
 
@@ -73,6 +76,96 @@ class SettingsScreen(Screen):
 
     def get_hint(self):
         return "q-назад  h-помощь"
+
+
+class ContactsScreen(Screen):
+    """Browse and delete contacts from the address cache."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.page = 0
+        self.total_pages = 0
+        self._contacts: list[tuple[str, str]] = []
+
+    def get_breadcrumb(self):
+        return ["настройки", "контакты"]
+
+    def _load(self):
+        if self.cache:
+            self._contacts = self.cache.all_contacts()
+        else:
+            self._contacts = []
+
+    def render(self):
+        self._load()
+        from tep.display import PAGE_SIZE, paginate
+        page_items, self.total_pages = paginate(self._contacts, self.page)
+        if not self._contacts:
+            writeln(dim("(нет контактов)"))
+            render_hint(self.get_hint())
+            return
+        rows = []
+        for email, name in page_items:
+            if name:
+                rows.append(f"{name} <{email}>")
+            else:
+                rows.append(email)
+        render_list_items(rows)
+        if self.total_pages > 1:
+            writeln(dim(f"  стр. {self.page + 1}/{self.total_pages}"))
+        render_hint(self.get_hint())
+
+    def handle_key(self, key):
+        return ScreenResult.none()
+
+    def handle_command(self, command: str) -> ScreenResult:
+        parts = command.strip().split()
+        cmd = parts[0].lower() if parts else ""
+        if cmd in ("delete", "del", "удалить"):
+            return self._delete(parts[1:])
+        return ScreenResult.none()
+
+    def get_command_prefill(self, cmd: str) -> str:
+        if cmd == "delete":
+            return "delete "
+        return cmd + " "
+
+    def _delete(self, args: list[str]) -> ScreenResult:
+        if not self.cache or not args:
+            return ScreenResult.none()
+        from tep.display import PAGE_SIZE
+        indices = []
+        for a in args:
+            try:
+                indices.append(int(a))
+            except ValueError:
+                pass
+        if not indices:
+            return ScreenResult.none()
+        offset = self.page * PAGE_SIZE
+        to_delete = []
+        for idx in indices:
+            abs_idx = offset + idx
+            if 0 <= abs_idx < len(self._contacts):
+                to_delete.append(self._contacts[abs_idx])
+        if not to_delete:
+            return ScreenResult.none()
+        for email, name in to_delete:
+            try:
+                self.cache._conn.execute(
+                    "DELETE FROM contacts WHERE email = ? AND name = ?",
+                    (email, name))
+            except Exception:
+                pass
+        try:
+            self.cache._conn.commit()
+        except Exception:
+            pass
+        writeln(f"Удалено: {len(to_delete)}")
+        return ScreenResult.none()
+
+    def get_hint(self):
+        return "q-назад  j/k-листать  d-удалить  h-помощь"
 
 
 class AccountsSettingsScreen(Screen):
@@ -519,9 +612,25 @@ class GpgKeyScreen(Screen):
             if not confirm("Создать ещё один? (y/n)"):
                 return ScreenResult.none()
 
+        passphrase = read_password("Пароль для ключа (пусто = без пароля): ")
+        if passphrase is None:
+            return ScreenResult.none()
+        if passphrase:
+            passphrase2 = read_password("Подтверждение пароля: ")
+            if passphrase2 is None:
+                return ScreenResult.none()
+            if passphrase != passphrase2:
+                writeln(red("Пароли не совпадают."))
+                confirm("Нажмите Enter")
+                return ScreenResult.none()
+
         writeln("Генерация GPG-ключа...")
         try:
             # gpg --batch --gen-key with parameters
+            if passphrase:
+                protection = f"Passphrase: {passphrase}\n"
+            else:
+                protection = "%no-protection\n"
             params = (
                 "Key-Type: RSA\n"
                 "Key-Length: 4096\n"
@@ -530,7 +639,7 @@ class GpgKeyScreen(Screen):
                 f"Name-Real: {name}\n"
                 f"Name-Email: {key_email}\n"
                 "Expire-Date: 0\n"
-                "%no-protection\n"
+                f"{protection}"
                 "%commit\n"
             )
             result = subprocess.run(
@@ -710,9 +819,20 @@ class GpgKeyScreen(Screen):
         return "q-назад"
 
 
-class ImapSettingsScreen(Screen):
-    """IMAP-specific settings: server, port, login, password, password_cmd,
-    test connection."""
+class _ProtocolSettingsBase(Screen):
+    """Base class for protocol-specific settings (IMAP/SMTP).
+    Subclasses set class attributes to parameterize behavior."""
+
+    # Subclass must set these:
+    _protocol: str = ""           # "IMAP" or "SMTP"
+    _server_field: str = ""       # "imap_server" or "smtp_server"
+    _port_field: str = ""         # "imap_port" or "smtp_port"
+    _default_port: int = 0        # 993 or 587
+    _login_field: str = ""        # "login" or "smtp_login"
+    _password_field: str = ""     # "password" or "smtp_password"
+    _password_cmd_field: str = "" # "password_cmd" or "smtp_password_cmd"
+    _login_optional: bool = False # SMTP login is optional (falls back to main)
+    _password_optional: bool = False  # SMTP password is optional
 
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int):
@@ -723,18 +843,33 @@ class ImapSettingsScreen(Screen):
 
     def get_breadcrumb(self):
         return ["настройки", "аккаунты",
-                self._acc.get("name", "?"), "IMAP"]
+                self._acc.get("name", "?"), self._protocol]
 
     def render(self):
         a = self._acc
-        cmd_status = a.get("password_cmd", "") or dim("(не задана)")
-        pw_status = green("задан") if a.get("password") else dim("(нет)")
+        login_val = a.get(self._login_field, "")
+        if self._login_optional:
+            login_status = login_val or dim("(используется общий)")
+            login_label = "Логин (опц.)"
+        else:
+            login_status = login_val
+            login_label = "Логин"
+        cmd_status = a.get(self._password_cmd_field, "") or dim("(не задана)")
+        if self._password_optional:
+            pw_status = (green("задан") if a.get(self._password_field)
+                         else dim("(используется общий)"))
+            cmd_label = "Команда для пароля (опц.)"
+            pw_label = "Пароль (опц.)"
+        else:
+            pw_status = green("задан") if a.get(self._password_field) else dim("(нет)")
+            cmd_label = "Команда для пароля"
+            pw_label = "Пароль"
         rows = [
-            f"Сервер: {a.get('imap_server', '')}",
-            f"Порт: {a.get('imap_port', 993)}",
-            f"Логин: {a.get('login', '')}",
-            f"Команда для пароля: {cmd_status}",
-            f"Пароль: {pw_status}",
+            f"Сервер: {a.get(self._server_field, '')}",
+            f"Порт: {a.get(self._port_field, self._default_port)}",
+            f"{login_label}: {login_status}",
+            f"{cmd_label}: {cmd_status}",
+            f"{pw_label}: {pw_status}",
             "Проверить подключение",
         ]
         render_list_items(rows)
@@ -756,25 +891,26 @@ class ImapSettingsScreen(Screen):
         return ScreenResult.none()
 
     def _edit_server(self) -> ScreenResult:
-        v = read_input_cooked("IMAP сервер: ",
-                              prefill=self._acc.get("imap_server", ""))
+        v = read_input_cooked(f"{self._protocol} сервер: ",
+                              prefill=self._acc.get(self._server_field, ""))
         if v is None:
             return ScreenResult.none()
-        self._acc["imap_server"] = v.strip()
+        self._acc[self._server_field] = v.strip()
         self.config.save()
         writeln("Сохранено.")
         return ScreenResult.none()
 
     def _edit_port(self) -> ScreenResult:
-        v = read_input_cooked("IMAP порт: ",
-                              prefill=str(self._acc.get("imap_port", 993)))
+        v = read_input_cooked(
+            f"{self._protocol} порт: ",
+            prefill=str(self._acc.get(self._port_field, self._default_port)))
         if v is None:
             return ScreenResult.none()
         v = v.strip()
         if not v:
             return ScreenResult.none()
         try:
-            self._acc["imap_port"] = int(v)
+            self._acc[self._port_field] = int(v)
         except ValueError:
             writeln(red(f"Неверный порт: {v}"))
             return ScreenResult.none()
@@ -783,49 +919,110 @@ class ImapSettingsScreen(Screen):
         return ScreenResult.none()
 
     def _edit_login(self) -> ScreenResult:
-        v = read_input_cooked("Логин: ", prefill=self._acc.get("login", ""))
+        if self._login_optional:
+            writeln(dim(f"Логин для {self._protocol}. "
+                        "Пусто = использовать общий логин аккаунта."))
+        v = read_input_cooked(
+            f"{self._protocol + ' ' if self._login_optional else ''}Логин: ",
+            prefill=self._acc.get(self._login_field, ""))
         if v is None:
             return ScreenResult.none()
-        self._acc["login"] = v
+        v = v.strip()
+        if self._login_optional:
+            if v:
+                self._acc[self._login_field] = v
+            else:
+                self._acc.pop(self._login_field, None)
+        else:
+            self._acc[self._login_field] = v
         self.config.save()
         writeln("Сохранено.")
         return ScreenResult.none()
 
     def _edit_password_cmd(self) -> ScreenResult:
-        writeln(dim("Shell-команда, печатающая пароль в stdout (например: pass show email/work)."))
-        writeln(dim("Пустое значение = очистить (использовать обычный пароль)."))
-        v = read_input_cooked("Команда: ",
-                              prefill=self._acc.get("password_cmd", ""))
+        writeln(dim(self._password_cmd_hint()))
+        writeln(dim(self._password_cmd_clear_hint()))
+        v = read_input_cooked(
+            f"{self._protocol + ' ' if self._password_optional else ''}Команда: ",
+            prefill=self._acc.get(self._password_cmd_field, ""))
         if v is None:
             return ScreenResult.none()
         v = v.strip()
         if v:
-            self._acc["password_cmd"] = v
+            self._acc[self._password_cmd_field] = v
             from tep.crypto import run_password_cmd
             pw = run_password_cmd(v)
             if pw:
-                self._acc["password"] = pw
+                self._acc[self._password_field] = pw
                 writeln(green("Команда сохранена, пароль получен."))
             else:
-                writeln(red("Команда сохранена, но пароль не получен — проверьте её работу."))
+                writeln(red("Команда сохранена, но пароль не получен "
+                            "— проверьте её работу."))
         else:
-            self._acc.pop("password_cmd", None)
+            self._acc.pop(self._password_cmd_field, None)
             writeln("Команда очищена.")
         self.config.save()
         return ScreenResult.none()
 
+    def _password_cmd_hint(self) -> str:
+        if self._password_optional:
+            return (f"Shell-команда для {self._protocol}-пароля "
+                    "(например: pass show smtp/sendgrid).")
+        return ("Shell-команда, печатающая пароль в stdout "
+                "(например: pass show email/work).")
+
+    def _password_cmd_clear_hint(self) -> str:
+        if self._password_optional:
+            return (f"Пустое значение = очистить "
+                    f"(использовать общий пароль или {self._protocol}-пароль).")
+        return "Пустое значение = очистить (использовать обычный пароль)."
+
     def _edit_password(self) -> ScreenResult:
-        if self._acc.get("password_cmd"):
-            writeln(yellow("Внимание: задана команда для пароля — она в приоритете"))
-            writeln(yellow("над обычным паролем. Очистите её, чтобы пароль использовался."))
-        p = read_password("Пароль (пусто = не менять): ")
+        if self._acc.get(self._password_cmd_field):
+            if self._password_optional:
+                writeln(yellow(f"Внимание: задана команда для "
+                               f"{self._protocol}-пароля — она в приоритете."))
+            else:
+                writeln(yellow("Внимание: задана команда для пароля "
+                               "— она в приоритете"))
+                writeln(yellow("над обычным паролем. Очистите её, "
+                               "чтобы пароль использовался."))
+        if self._password_optional:
+            writeln(dim(f"Пустой ввод не изменяет текущий "
+                        f"{self._protocol}-пароль."))
+        prompt = (f"{self._protocol}-пароль (пусто = не менять): "
+                  if self._password_optional
+                  else "Пароль (пусто = не менять): ")
+        p = read_password(prompt)
         if p is None:
             return ScreenResult.none()
         if p:
-            self._acc["password"] = p
+            self._acc[self._password_field] = p
             self.config.save()
             writeln("Сохранено.")
         return ScreenResult.none()
+
+    def _test_connection(self) -> ScreenResult:
+        """Subclass must override this."""
+        raise NotImplementedError
+
+    def get_hint(self):
+        return "q-назад  h-помощь"
+
+
+class ImapSettingsScreen(_ProtocolSettingsBase):
+    """IMAP-specific settings: server, port, login, password, password_cmd,
+    test connection."""
+
+    _protocol = "IMAP"
+    _server_field = "imap_server"
+    _port_field = "imap_port"
+    _default_port = 993
+    _login_field = "login"
+    _password_field = "password"
+    _password_cmd_field = "password_cmd"
+    _login_optional = False
+    _password_optional = False
 
     def _test_connection(self) -> ScreenResult:
         a = self._acc
@@ -840,134 +1037,20 @@ class ImapSettingsScreen(Screen):
             imap.disconnect()
         return ScreenResult.none()
 
-    def get_hint(self):
-        return "q-назад  h-помощь"
 
-
-class SmtpSettingsScreen(Screen):
+class SmtpSettingsScreen(_ProtocolSettingsBase):
     """SMTP-specific settings: server, port + optional login/password/cmd
     overrides, test connection."""
 
-    def __init__(self, config: Config, connections: dict[int, ImapClient],
-                 account_id: int):
-        self.config = config
-        self.connections = connections
-        self.account_id = account_id
-        self._acc = config.get_account(account_id) or {}
-
-    def get_breadcrumb(self):
-        return ["настройки", "аккаунты",
-                self._acc.get("name", "?"), "SMTP"]
-
-    def render(self):
-        a = self._acc
-        login_status = a.get("smtp_login", "") or dim("(используется общий)")
-        cmd_status = a.get("smtp_password_cmd", "") or dim("(не задана)")
-        pw_status = (green("задан") if a.get("smtp_password")
-                     else dim("(используется общий)"))
-        rows = [
-            f"Сервер: {a.get('smtp_server', '')}",
-            f"Порт: {a.get('smtp_port', 587)}",
-            f"Логин (опц.): {login_status}",
-            f"Команда для пароля (опц.): {cmd_status}",
-            f"Пароль (опц.): {pw_status}",
-            "Проверить подключение",
-        ]
-        render_list_items(rows)
-        render_hint(self.get_hint())
-
-    def handle_key(self, key):
-        if key == "0":
-            return self._edit_server()
-        if key == "1":
-            return self._edit_port()
-        if key == "2":
-            return self._edit_login()
-        if key == "3":
-            return self._edit_password_cmd()
-        if key == "4":
-            return self._edit_password()
-        if key == "5":
-            return self._test_connection()
-        return ScreenResult.none()
-
-    def _edit_server(self) -> ScreenResult:
-        v = read_input_cooked("SMTP сервер: ",
-                              prefill=self._acc.get("smtp_server", ""))
-        if v is None:
-            return ScreenResult.none()
-        self._acc["smtp_server"] = v.strip()
-        self.config.save()
-        writeln("Сохранено.")
-        return ScreenResult.none()
-
-    def _edit_port(self) -> ScreenResult:
-        v = read_input_cooked("SMTP порт: ",
-                              prefill=str(self._acc.get("smtp_port", 587)))
-        if v is None:
-            return ScreenResult.none()
-        v = v.strip()
-        if not v:
-            return ScreenResult.none()
-        try:
-            self._acc["smtp_port"] = int(v)
-        except ValueError:
-            writeln(red(f"Неверный порт: {v}"))
-            return ScreenResult.none()
-        self.config.save()
-        writeln("Сохранено.")
-        return ScreenResult.none()
-
-    def _edit_login(self) -> ScreenResult:
-        writeln(dim("Логин для SMTP. Пусто = использовать общий логин аккаунта."))
-        v = read_input_cooked("SMTP логин: ",
-                              prefill=self._acc.get("smtp_login", ""))
-        if v is None:
-            return ScreenResult.none()
-        v = v.strip()
-        if v:
-            self._acc["smtp_login"] = v
-        else:
-            self._acc.pop("smtp_login", None)
-        self.config.save()
-        writeln("Сохранено.")
-        return ScreenResult.none()
-
-    def _edit_password_cmd(self) -> ScreenResult:
-        writeln(dim("Shell-команда для SMTP-пароля (например: pass show smtp/sendgrid)."))
-        writeln(dim("Пустое значение = очистить (использовать общий пароль или SMTP-пароль)."))
-        v = read_input_cooked("SMTP команда: ",
-                              prefill=self._acc.get("smtp_password_cmd", ""))
-        if v is None:
-            return ScreenResult.none()
-        v = v.strip()
-        if v:
-            self._acc["smtp_password_cmd"] = v
-            from tep.crypto import run_password_cmd
-            pw = run_password_cmd(v)
-            if pw:
-                self._acc["smtp_password"] = pw
-                writeln(green("Команда сохранена, пароль получен."))
-            else:
-                writeln(red("Команда сохранена, но пароль не получен — проверьте её работу."))
-        else:
-            self._acc.pop("smtp_password_cmd", None)
-            writeln("Команда очищена.")
-        self.config.save()
-        return ScreenResult.none()
-
-    def _edit_password(self) -> ScreenResult:
-        if self._acc.get("smtp_password_cmd"):
-            writeln(yellow("Внимание: задана команда для SMTP-пароля — она в приоритете."))
-        writeln(dim("Пустой ввод не изменяет текущий SMTP-пароль."))
-        p = read_password("SMTP-пароль (пусто = не менять): ")
-        if p is None:
-            return ScreenResult.none()
-        if p:
-            self._acc["smtp_password"] = p
-            self.config.save()
-            writeln("Сохранено.")
-        return ScreenResult.none()
+    _protocol = "SMTP"
+    _server_field = "smtp_server"
+    _port_field = "smtp_port"
+    _default_port = 587
+    _login_field = "smtp_login"
+    _password_field = "smtp_password"
+    _password_cmd_field = "smtp_password_cmd"
+    _login_optional = True
+    _password_optional = True
 
     def _test_connection(self) -> ScreenResult:
         from tep.config import get_smtp_credentials
@@ -982,6 +1065,3 @@ class SmtpSettingsScreen(Screen):
         else:
             writeln(green("SMTP: OK"))
         return ScreenResult.none()
-
-    def get_hint(self):
-        return "q-назад  h-помощь"

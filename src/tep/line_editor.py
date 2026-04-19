@@ -91,15 +91,20 @@ class LineEditor:
 
     def read(self, prompt: str = "", prefill: str = "",
              history: InputHistory | None = None,
-             hidden: bool = False) -> str | None:
+             hidden: bool = False,
+             completer: "callable | None" = None) -> str | None:
         """Read a line with full editing support.
 
+        completer: optional callback(text) -> list[str] for Tab completion.
         Returns the entered string on Enter, or None on Esc/Ctrl+C.
         """
         buf = list(prefill)
         cursor = len(buf)       # cursor position in buf
         hist_idx = len(history.items) if history else 0
         saved_buf = ""          # saved current input when browsing history
+        _comp_items: list[str] = []
+        _comp_idx = -1
+        _comp_saved = ""  # original text before completion
 
         self._draw(prompt, buf, cursor, hidden)
 
@@ -115,6 +120,15 @@ class LineEditor:
                 return result
 
             if key == KEY_ESCAPE or key == KEY_CTRL_C:
+                if key == KEY_ESCAPE and _comp_idx >= 0:
+                    # Cancel completion — restore original text
+                    buf = list(_comp_saved)
+                    cursor = len(buf)
+                    _comp_items = []
+                    _comp_idx = -1
+                    _comp_saved = ""
+                    self._draw(prompt, buf, cursor, hidden)
+                    continue
                 # Erase the line
                 self._erase(prompt, buf)
                 return None
@@ -123,33 +137,33 @@ class LineEditor:
             if key == KEY_LEFT:
                 if cursor > 0:
                     cursor -= 1
-                    self._move_cursor(prompt, cursor)
+                    self._draw(prompt, buf, cursor, hidden)
                 continue
 
             if key == KEY_RIGHT:
                 if cursor < len(buf):
                     cursor += 1
-                    self._move_cursor(prompt, cursor)
+                    self._draw(prompt, buf, cursor, hidden)
                 continue
 
             if key == KEY_HOME or key == KEY_CTRL_A:
                 cursor = 0
-                self._move_cursor(prompt, cursor)
+                self._draw(prompt, buf, cursor, hidden)
                 continue
 
             if key == KEY_END or key == KEY_CTRL_E:
                 cursor = len(buf)
-                self._move_cursor(prompt, cursor)
+                self._draw(prompt, buf, cursor, hidden)
                 continue
 
             if key == KEY_CTRL_LEFT:
                 cursor = self._word_left(buf, cursor)
-                self._move_cursor(prompt, cursor)
+                self._draw(prompt, buf, cursor, hidden)
                 continue
 
             if key == KEY_CTRL_RIGHT:
                 cursor = self._word_right(buf, cursor)
-                self._move_cursor(prompt, cursor)
+                self._draw(prompt, buf, cursor, hidden)
                 continue
 
             # Deletion
@@ -209,21 +223,52 @@ class LineEditor:
                     self._draw(prompt, buf, cursor, hidden)
                 continue
 
+            # Tab / Shift+Tab completion
+            from tep.input import KEY_SHIFT_TAB
+            if (key == "\t" or key == KEY_SHIFT_TAB) and completer and not hidden:
+                text = "".join(buf)
+                # Get the last token (after last comma for email fields)
+                last_comma = text.rfind(",")
+                if last_comma >= 0:
+                    prefix = text[:last_comma + 1] + " "
+                    query = text[last_comma + 1:].strip()
+                else:
+                    prefix = ""
+                    query = text.strip()
+                if query:
+                    if _comp_idx >= 0 and _comp_items:
+                        # Cycle through completions
+                        if key == KEY_SHIFT_TAB:
+                            _comp_idx = (_comp_idx - 1) % len(_comp_items)
+                        else:
+                            _comp_idx = (_comp_idx + 1) % len(_comp_items)
+                    else:
+                        _comp_saved = "".join(buf)
+                        _comp_items = completer(query)
+                        if key == KEY_SHIFT_TAB:
+                            _comp_idx = len(_comp_items) - 1 if _comp_items else -1
+                        else:
+                            _comp_idx = 0 if _comp_items else -1
+                    if _comp_idx >= 0 and _comp_items:
+                        new_text = prefix + _comp_items[_comp_idx]
+                        buf = list(new_text)
+                        cursor = len(buf)
+                        self._draw(prompt, buf, cursor, hidden)
+                continue
+
+            # Any other key resets completion state
+            if key != "\t" and key != KEY_SHIFT_TAB:
+                _comp_items = []
+                _comp_idx = -1
+                _comp_saved = ""
+
             # Character input
             if key == KEY_SPACE:
                 key = " "
             if isinstance(key, str) and len(key) == 1 and ord(key) >= 32:
                 buf.insert(cursor, key)
                 cursor += 1
-                if hidden:
-                    self._draw(prompt, buf, cursor, hidden)
-                elif cursor == len(buf):
-                    # Append at end — just print the char
-                    sys.stdout.write(key)
-                    sys.stdout.flush()
-                else:
-                    # Insert in middle — redraw from cursor
-                    self._draw(prompt, buf, cursor, hidden)
+                self._draw(prompt, buf, cursor, hidden)
 
     @staticmethod
     def _visible_len(s: str) -> int:
@@ -231,24 +276,61 @@ class LineEditor:
         import re
         return len(re.sub(r"\033\[[0-9;]*[A-Za-z]", "", s))
 
+    def _get_term_width(self) -> int:
+        try:
+            from tep.utils import get_terminal_width
+            return get_terminal_width()
+        except Exception:
+            return 80
+
     def _draw(self, prompt: str, buf: list[str], cursor: int, hidden: bool):
         """Redraw the entire line and position cursor."""
         text = "*" * len(buf) if hidden else "".join(buf)
-        sys.stdout.write(f"\r{prompt}{text}\033[K")
-        col = self._visible_len(prompt) + (cursor if not hidden else min(cursor, len(buf)))
-        sys.stdout.write(f"\r\033[{col + 1}G")
+        full = prompt + text
+        prompt_len = self._visible_len(prompt)
+        width = self._get_term_width()
+
+        # Move cursor up to the first line
+        total_len = prompt_len + len(text)
+        cur_row = getattr(self, "_prev_wrap_lines", 0)
+        if cur_row > 0:
+            sys.stdout.write(f"\033[{cur_row}A")
+
+        # Write from start of first line
+        sys.stdout.write(f"\r{full}")
+
+        # How many lines the content occupies
+        wrap_lines = max(0, (total_len - 1) // width) if width > 0 else 0
+
+        # Clear remainder of last content line + any leftover lines below
+        sys.stdout.write("\033[J")
+
+        # Position cursor
+        abs_pos = prompt_len + (cursor if not hidden else min(cursor, len(buf)))
+        cursor_row = abs_pos // width if width > 0 else 0
+        cursor_col = abs_pos % width if width > 0 else abs_pos
+        # Move from end of content to cursor position
+        lines_from_end = wrap_lines - cursor_row
+        if lines_from_end > 0:
+            sys.stdout.write(f"\033[{lines_from_end}A")
+        elif lines_from_end < 0:
+            sys.stdout.write(f"\033[{-lines_from_end}B")
+        sys.stdout.write(f"\r\033[{cursor_col + 1}G")
         sys.stdout.flush()
 
-    def _move_cursor(self, prompt: str, cursor: int):
-        """Move cursor to position without redrawing."""
-        col = self._visible_len(prompt) + cursor
-        sys.stdout.write(f"\r\033[{col + 1}G")
-        sys.stdout.flush()
+        # Track cursor row (not wrap_lines!) — next _draw needs to go
+        # up from cursor position, not from end of content
+        self._prev_wrap_lines = cursor_row
 
     def _erase(self, prompt: str, buf: list[str]):
         """Erase the input line."""
+        width = self._get_term_width()
         total = self._visible_len(prompt) + len(buf)
-        sys.stdout.write("\r" + " " * total + "\r")
+        prev_lines = getattr(self, "_prev_wrap_lines", 0)
+        if prev_lines > 0:
+            sys.stdout.write(f"\033[{prev_lines}A")
+        sys.stdout.write("\r\033[J")
+        self._prev_wrap_lines = 0
         sys.stdout.flush()
 
     @staticmethod
