@@ -597,9 +597,8 @@ class MessagesScreen(Screen):
                 writeln(red(folder_raw))
                 return ScreenResult.none()
             if account_id != self.account_id:
-                op = "Копирование" if copy_only else "Перемещение"
-                writeln(red(f"{op} между аккаунтами не поддерживается"))
-                return ScreenResult.none()
+                return self._do_cross_account_move_or_copy(
+                    valid, account_id, folder_raw, folder_name, copy_only)
             return self._do_bulk_move_or_copy(valid, folder_raw, folder_name, copy_only)
 
         # Otherwise — show folder picker
@@ -616,18 +615,55 @@ class MessagesScreen(Screen):
                 return ScreenResult.none()
             folders = client.get_folders()
 
-        msgs = [(self._page_messages[i], self.page * PAGE_SIZE + i) for i in valid]
-        from tep.screens.reader import _BulkMovePicker
-        return ScreenResult.push(_BulkMovePicker(
-            self.config, self.connections, self.cache,
-            self.account_id, self.folder_raw,
-            msgs, self._all_uids, folders, copy_only=copy_only,
+        indices_str = " ".join(str(i) for i in valid)
+        orig_cmd = f"{'copy' if copy_only else 'move'} {indices_str}"
+        from tep.screens._helpers import FolderPicker
+        return ScreenResult.push(FolderPicker(
+            self.config, self.connections, self.account_id,
+            folders, copy_only=copy_only,
+            original_command=orig_cmd, cache=self.cache,
         ))
 
     def _do_bulk_move(self, valid_indices: list[int], target_folder_raw: str,
                       target_folder_name: str) -> ScreenResult:
         return self._do_bulk_move_or_copy(valid_indices, target_folder_raw,
                                           target_folder_name, copy_only=False)
+
+    def _do_cross_account_move_or_copy(self, valid_indices: list[int],
+                                        target_account_id: int,
+                                        target_folder_raw: str,
+                                        target_folder_name: str,
+                                        copy_only: bool) -> ScreenResult:
+        """Move/copy messages to another account via fetch+APPEND."""
+        src_client = self._get_client()
+        dst_client = self.connections.get(target_account_id)
+        if not src_client or not dst_client:
+            writeln(red("Нет подключения к одному из аккаунтов"))
+            return ScreenResult.none()
+        from tep.screens._helpers import cross_account_copy
+        done = 0
+        errors = 0
+        items = [(self._page_messages[i], self.page * PAGE_SIZE + i) for i in valid_indices]
+        items.sort(key=lambda x: x[1], reverse=True)
+        for msg, abs_idx in items:
+            err = cross_account_copy(src_client, self.folder_raw, msg.uid,
+                                     dst_client, target_folder_raw)
+            if err:
+                writeln(red(f"#{msg.uid}: {err}"))
+                errors += 1
+                continue
+            if not copy_only:
+                src_client.delete_message(self.folder_raw, msg.uid)
+                if 0 <= abs_idx < len(self._all_uids):
+                    self._all_uids.pop(abs_idx)
+            done += 1
+        verb = "Скопировано" if copy_only else "Перемещено"
+        writeln(f"{verb} в {target_folder_name}: {done}" +
+                (f", ошибок: {errors}" if errors else ""))
+        if not copy_only and done:
+            self.modified = True
+            self.invalidate_full()
+        return ScreenResult.none()
 
     def _do_bulk_move_or_copy(self, valid_indices: list[int],
                                target_folder_raw: str,
@@ -1071,18 +1107,17 @@ class SearchResultsScreen(Screen):
             if account_id is None:
                 writeln(red(folder_raw))
                 return ScreenResult.none()
-            if account_id != self.account_id:
-                op = "Копирование" if copy_only else "Перемещение"
-                writeln(red(f"{op} между аккаунтами не поддерживается"))
-                return ScreenResult.none()
-            return self._do_search_move_or_copy(client, valid, folder_raw,
-                                                folder_name, copy_only)
+            return self._do_search_move_or_copy(
+                    valid, account_id, folder_raw, folder_name, copy_only)
 
+        indices_str = " ".join(str(i) for i in valid)
+        orig_cmd = f"{'copy' if copy_only else 'move'} {indices_str}"
         folders = client.get_folders()
-        return ScreenResult.push(_SearchMovePicker(
-            self.config, self.connections,
-            self.account_id, self,
-            valid, folders, copy_only=copy_only,
+        from tep.screens._helpers import FolderPicker
+        return ScreenResult.push(FolderPicker(
+            self.config, self.connections, self.account_id,
+            folders, copy_only=copy_only,
+            original_command=orig_cmd, cache=self.cache if hasattr(self, 'cache') else None,
         ))
 
     def _do_search_move(self, client, valid_indices, target_folder_raw,
@@ -1091,7 +1126,8 @@ class SearchResultsScreen(Screen):
                                             target_folder_raw, target_folder_name,
                                             copy_only=False)
 
-    def _do_search_move_or_copy(self, client, valid_indices: list[int],
+    def _do_search_move_or_copy(self, valid_indices: list[int],
+                                 target_account_id: int,
                                  target_folder_raw: str,
                                  target_folder_name: str,
                                  copy_only: bool) -> ScreenResult:
@@ -1099,19 +1135,42 @@ class SearchResultsScreen(Screen):
         start = self.page * PAGE_SIZE
         page_items = self._results[start:start + PAGE_SIZE]
 
+        src_client = self._get_client()
+        if not src_client:
+            return ScreenResult.none()
+
+        cross_account = target_account_id != self.account_id
+        dst_client = self.connections.get(target_account_id) if cross_account else None
+        if cross_account and not dst_client:
+            writeln(red("Нет подключения к целевому аккаунту"))
+            return ScreenResult.none()
+
         by_folder: dict[str, list] = {}
         for i in valid_indices:
             src_folder = self._result_folders[start + i]
             by_folder.setdefault(src_folder, []).append((i, page_items[i].uid))
 
         total = 0
-        for src_folder, items in by_folder.items():
-            uids = [uid for _, uid in items]
-            if copy_only:
-                n, _ = client.copy_batch(src_folder, uids, target_folder_raw)
-            else:
-                n, _ = client.move_batch(src_folder, uids, target_folder_raw)
-            total += n
+        if cross_account:
+            from tep.screens._helpers import cross_account_copy
+            for src_folder, items in by_folder.items():
+                for i, uid in items:
+                    err = cross_account_copy(src_client, src_folder, uid,
+                                             dst_client, target_folder_raw)
+                    if err:
+                        writeln(red(f"#{uid}: {err}"))
+                        continue
+                    if not copy_only:
+                        src_client.delete_message(src_folder, uid)
+                    total += 1
+        else:
+            for src_folder, items in by_folder.items():
+                uids = [uid for _, uid in items]
+                if copy_only:
+                    n, _ = src_client.copy_batch(src_folder, uids, target_folder_raw)
+                else:
+                    n, _ = src_client.move_batch(src_folder, uids, target_folder_raw)
+                total += n
 
         if copy_only:
             writeln(f"Скопировано в {target_folder_name}: {total}")
@@ -1293,52 +1352,4 @@ class SearchResultsScreen(Screen):
         return "q-назад  j/k-листать  d-удалить  m-переместить  u-непроч  i-важно  x-экспорт  s-новый поиск  g-regex  h-помощь"
 
 
-class _SearchMovePicker(Screen):
-    """Folder picker for moving/copying messages from search results.
-    Source folders may differ per message; grouping is done by parent screen."""
-
-    def __init__(self, config, connections, account_id,
-                 parent: 'SearchResultsScreen', valid_indices: list[int],
-                 folders: list, copy_only: bool = False):
-        from tep.display import PAGE_SIZE
-        self.config = config
-        self.connections = connections
-        self.account_id = account_id
-        self.parent = parent
-        self.valid_indices = valid_indices
-        self.folders = folders
-        self.copy_only = copy_only
-        self.page = 0
-        self.total_pages = math.ceil(len(folders) / PAGE_SIZE) if folders else 0
-
-    def get_breadcrumb(self):
-        verb = "Скопировать" if self.copy_only else "Переместить"
-        return [f"{verb} {len(self.valid_indices)} писем в"]
-
-    def render(self):
-        from tep.display import PAGE_SIZE, render_list_items
-        start = self.page * PAGE_SIZE
-        page_items = self.folders[start:start + PAGE_SIZE]
-        rows = [f.name for f in page_items]
-        render_list_items(rows)
-        render_hint("q-отмена  j/k-листать")
-
-    def handle_key(self, key):
-        from tep.display import PAGE_SIZE
-        if key.isdigit():
-            idx = int(key)
-            start = self.page * PAGE_SIZE
-            page_items = self.folders[start:start + PAGE_SIZE]
-            if 0 <= idx < len(page_items):
-                target = page_items[idx]
-                client = self.connections.get(self.account_id)
-                if not client:
-                    return ScreenResult.quit()
-                self.parent._do_search_move_or_copy(
-                    client, self.valid_indices,
-                    target.raw_name, target.name, copy_only=self.copy_only,
-                )
-                if not self.copy_only:
-                    self.parent.modified = True
-                return ScreenResult.quit()
-        return ScreenResult.none()
+    # _SearchMovePicker replaced by FolderPicker in _helpers.py

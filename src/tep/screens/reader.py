@@ -529,16 +529,26 @@ class ReaderScreen(Screen):
             if account_id is None:
                 writeln(red(folder_raw))
                 return ScreenResult.none()
-            if account_id != self.account_id:
-                writeln(red(f"{'Копирование' if copy_only else 'Перемещение'} между аккаунтами не поддерживается"))
+            src_client = self.connections.get(self.account_id)
+            if not src_client:
                 return ScreenResult.none()
-            client = self.connections.get(self.account_id)
-            if not client:
-                return ScreenResult.none()
-            if copy_only:
-                err = client.copy_message(self.folder_raw, self.msg_info.uid, folder_raw)
+            if account_id == self.account_id:
+                # Same account — native IMAP operation
+                if copy_only:
+                    err = src_client.copy_message(self.folder_raw, self.msg_info.uid, folder_raw)
+                else:
+                    err = src_client.move_message(self.folder_raw, self.msg_info.uid, folder_raw)
             else:
-                err = client.move_message(self.folder_raw, self.msg_info.uid, folder_raw)
+                # Cross-account — fetch + APPEND + delete
+                dst_client = self.connections.get(account_id)
+                if not dst_client:
+                    writeln(red("Нет подключения к целевому аккаунту"))
+                    return ScreenResult.none()
+                from tep.screens._helpers import cross_account_copy
+                err = cross_account_copy(src_client, self.folder_raw,
+                                         self.msg_info.uid, dst_client, folder_raw)
+                if not err and not copy_only:
+                    err = src_client.delete_message(self.folder_raw, self.msg_info.uid)
             if err:
                 writeln(red(err))
                 return ScreenResult.none()
@@ -564,11 +574,12 @@ class ReaderScreen(Screen):
                 return ScreenResult.none()
             folders = client.get_folders()
 
-        return ScreenResult.push(_MovePicker(
-            self.config, self.connections,
-            self.account_id, self.folder_raw, self.msg_info.uid,
-            folders, self.get_breadcrumb(),
-            copy_only=copy_only,
+        from tep.screens._helpers import FolderPicker
+        verb = "copy" if copy_only else "move"
+        return ScreenResult.push(FolderPicker(
+            self.config, self.connections, self.account_id,
+            folders, copy_only=copy_only,
+            original_command=verb, cache=self.cache,
         ))
 
     def _compose_and_send(self, to: str, cc: str, subject: str, body: str,
@@ -683,108 +694,4 @@ class ReaderScreen(Screen):
         return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  v-подпись  u-непрочитано  i-важное  h-помощь"
 
 
-class _MovePicker(Screen):
-    """Temporary screen for picking a target folder when moving/copying a message."""
-
-    def __init__(self, config, connections, account_id, folder_raw, uid,
-                 folders, parent_crumbs, copy_only: bool = False):
-        self.config = config
-        self.connections = connections
-        self.account_id = account_id
-        self.folder_raw = folder_raw
-        self.uid = uid
-        self.folders = folders
-        self._crumbs = parent_crumbs
-        self.copy_only = copy_only
-        self.page = 0
-        self.total_pages = math.ceil(len(folders) / PAGE_SIZE) if folders else 0
-
-    def get_breadcrumb(self):
-        return ["Скопировать в" if self.copy_only else "Переместить в"]
-
-    def render(self):
-        start = self.page * PAGE_SIZE
-        page_items = self.folders[start:start + PAGE_SIZE]
-        rows = [f.name for f in page_items]
-        render_list_items(rows)
-        render_hint("q-отмена  j/k-листать")
-
-    def handle_key(self, key):
-        if key.isdigit():
-            idx = int(key)
-            start = self.page * PAGE_SIZE
-            page_items = self.folders[start:start + PAGE_SIZE]
-            if 0 <= idx < len(page_items):
-                target = page_items[idx]
-                client = self.connections.get(self.account_id)
-                if client:
-                    if self.copy_only:
-                        err = client.copy_message(self.folder_raw, self.uid, target.raw_name)
-                        verb = "Скопировано в"
-                    else:
-                        err = client.move_message(self.folder_raw, self.uid, target.raw_name)
-                        verb = "Перемещено в"
-                    if err:
-                        writeln(red(err))
-                    else:
-                        writeln(f"{verb} {target.name}")
-                        if not self.copy_only:
-                            self.modified = True
-                return ScreenResult.quit()
-        return ScreenResult.none()
-
-
-class _BulkMovePicker(Screen):
-    """Folder picker for bulk move/copy from message list."""
-
-    def __init__(self, config, connections, cache,
-                 account_id, folder_raw,
-                 messages, all_uids, folders, copy_only: bool = False):
-        self.config = config
-        self.connections = connections
-        self.cache = cache
-        self.account_id = account_id
-        self.folder_raw = folder_raw
-        self.messages = messages  # list of (MessageInfo, absolute_index)
-        self.all_uids = all_uids
-        self.folders = folders
-        self.copy_only = copy_only
-        self.page = 0
-        self.total_pages = math.ceil(len(folders) / PAGE_SIZE) if folders else 0
-
-    def get_breadcrumb(self):
-        verb = "Скопировать" if self.copy_only else "Переместить"
-        return [f"{verb} {len(self.messages)} писем в"]
-
-    def render(self):
-        start = self.page * PAGE_SIZE
-        page_items = self.folders[start:start + PAGE_SIZE]
-        rows = [f.name for f in page_items]
-        render_list_items(rows)
-        render_hint("q-отмена  j/k-листать")
-
-    def handle_key(self, key):
-        if key.isdigit():
-            idx = int(key)
-            start = self.page * PAGE_SIZE
-            page_items = self.folders[start:start + PAGE_SIZE]
-            if 0 <= idx < len(page_items):
-                target = page_items[idx]
-                client = self.connections.get(self.account_id)
-                if not client:
-                    return ScreenResult.quit()
-
-                uids = [msg.uid for msg, _ in sorted(self.messages, key=lambda x: x[1], reverse=True)]
-                if self.copy_only:
-                    n, _ = client.copy_batch(self.folder_raw, uids, target.raw_name)
-                    writeln(f"Скопировано в {target.name}: {n}")
-                else:
-                    n, _ = client.move_batch(self.folder_raw, uids, target.raw_name)
-                    # Remove moved UIDs from local list
-                    for msg, abs_idx in sorted(self.messages, key=lambda x: x[1], reverse=True):
-                        if 0 <= abs_idx < len(self.all_uids):
-                            self.all_uids.pop(abs_idx)
-                    writeln(f"Перемещено в {target.name}: {n}")
-                    self.modified = True
-                return ScreenResult.quit()
-        return ScreenResult.none()
+    # _MovePicker and _BulkMovePicker replaced by FolderPicker in _helpers.py

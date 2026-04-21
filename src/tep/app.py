@@ -95,6 +95,7 @@ class App:
         self._stack: list[Screen] = []
         self._new_mail_accounts: dict[int, str] = {}  # account_id -> change_type
         self._exit_requested = False
+        self._pending_command = ""  # command continuation from picker
         self.connection_errors: dict[int, str] = {}  # account_id -> error message
         # Command history (persisted to ~/.cache/tep/history)
         from tep.line_editor import InputHistory
@@ -332,6 +333,10 @@ class App:
     def _pop(self) -> Screen | None:
         if self._stack:
             popped = self._stack.pop()
+            # Check for command continuation (from folder pickers)
+            continuation = getattr(popped, "_command_continuation", "")
+            if continuation:
+                self._pending_command = continuation
             if popped.modified:
                 # Propagate modified flag up the stack
                 parent = self._current_screen()
@@ -481,6 +486,12 @@ class App:
         """Render current screen with breadcrumb. No flicker — buffered output."""
         screen = self._current_screen()
         if not screen:
+            return
+        # Check for pending command continuation (from folder picker)
+        if self._pending_command:
+            cmd = self._pending_command
+            self._pending_command = ""
+            self._enter_command_mode(screen, cmd)
             return
         screen_begin()
         try:

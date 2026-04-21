@@ -2,6 +2,22 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.2.8] - 2026-04-21
+
+### Move/copy improvements
+- **Confirmation before move/copy**: folder picker no longer executes
+  immediately. Instead, it returns the selected folder as a command
+  continuation — user sees the full command (e.g., `move 1 3 /1/Архив`)
+  and presses Enter to confirm, or Esc to cancel.
+- **"Другой аккаунт"** option at index 0 in folder picker — navigate to
+  another account's folders for cross-account operations.
+- **Cross-account move/copy**: fetch raw bytes from source → IMAP APPEND
+  to target account → delete from source (for move). Works for single
+  messages (reader), bulk (message list), and search results.
+- **Unified FolderPicker** in `screens/_helpers.py` — replaces three
+  duplicate picker classes (`_MovePicker`, `_BulkMovePicker`,
+  `_SearchMovePicker`).
+
 ## [0.2.7] - 2026-04-19
 
 ### Non-blocking network architecture

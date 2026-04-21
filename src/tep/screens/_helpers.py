@@ -2,7 +2,7 @@
 send result handling, bulk operations."""
 
 from tep.display import writeln
-from tep.screens.base import ScreenResult
+from tep.screens.base import Screen, ScreenResult
 from tep.utils import red
 
 
@@ -25,6 +25,182 @@ COMMAND_ALIASES = {
     "mni": "mark-not-important", "неважное": "mark-not-important",
     "проверить": "verify",
 }
+
+
+def account_index(config, account_id: int) -> int:
+    """Return 1-based index of the account."""
+    for i, acc in enumerate(config.accounts):
+        if acc.get("id") == account_id:
+            return i + 1
+    return 0
+
+
+def folder_path(config, account_id: int, folder_name: str) -> str:
+    """Build absolute folder path like /1/Входящие."""
+    return f"/{account_index(config, account_id)}/{folder_name}"
+
+
+class FolderPicker(Screen):
+    """Universal folder picker for move/copy — returns selected folder
+    as command continuation. Shows 'Другой аккаунт' at index 0."""
+
+    def __init__(self, config, connections, account_id: int,
+                 folders: list, copy_only: bool = False,
+                 original_command: str = "", cache=None):
+        self.config = config
+        self.connections = connections
+        self.account_id = account_id
+        self.folders = folders
+        self.copy_only = copy_only
+        self.original_command = original_command
+        self.cache = cache
+        self._command_continuation = ""
+        self._showing_accounts = False
+        self._showing_account_folders = None  # account_id if showing other account's folders
+        self._other_folders = []
+        self.page = 0
+        self.total_pages = 0
+        self._calc_pages()
+
+    def _calc_pages(self):
+        from tep.display import PAGE_SIZE
+        import math
+        count = len(self._current_items())
+        self.total_pages = max(1, math.ceil(count / PAGE_SIZE))
+
+    def _current_items(self) -> list:
+        if self._showing_accounts:
+            return self.config.accounts
+        if self._showing_account_folders is not None:
+            return self._other_folders
+        return self.folders
+
+    def get_breadcrumb(self):
+        verb = "Скопировать в" if self.copy_only else "Переместить в"
+        if self._showing_accounts:
+            return [verb, "аккаунт"]
+        if self._showing_account_folders is not None:
+            acc = self.config.get_account(self._showing_account_folders)
+            name = acc.get("name", "?") if acc else "?"
+            return [verb, name]
+        return [verb]
+
+    def render(self):
+        from tep.display import render_list_items, render_hint
+        render_list_items(self._build_rows())
+        render_hint("q-отмена  j/k-листать")
+
+    def _build_rows(self) -> list[str]:
+        from tep.display import PAGE_SIZE, paginate
+        from tep.utils import yellow
+
+        if self._showing_accounts:
+            items = [(acc.get("name", acc.get("login", "?")))
+                     for acc in self.config.accounts]
+            page_items, self.total_pages = paginate(items, self.page)
+            return page_items
+
+        if self._showing_account_folders is not None:
+            names = [f.name for f in self._other_folders]
+            page_items, self.total_pages = paginate(names, self.page)
+            return page_items
+
+        # Main view: [Другой аккаунт] + folders
+        combined = [None] + list(self.folders)  # None = sentinel for "другой"
+        page_items, self.total_pages = paginate(combined, self.page)
+        rows = []
+        for item in page_items:
+            if item is None:
+                rows.append(yellow("Другой аккаунт"))
+            else:
+                rows.append(item.name)
+        return rows
+
+    def handle_key(self, key):
+        if not key.isdigit():
+            return ScreenResult.none()
+        idx = int(key)
+        from tep.display import PAGE_SIZE, paginate
+
+        if self._showing_accounts:
+            page_items, _ = paginate(self.config.accounts, self.page)
+            if 0 <= idx < len(page_items):
+                acc = page_items[idx]
+                aid = acc.get("id", 0)
+                self._show_account_folders(aid)
+            return ScreenResult.none()
+
+        if self._showing_account_folders is not None:
+            page_items, _ = paginate(self._other_folders, self.page)
+            if 0 <= idx < len(page_items):
+                target = page_items[idx]
+                path = folder_path(self.config,
+                                   self._showing_account_folders, target.name)
+                self._set_continuation(path)
+                return ScreenResult.quit()
+            return ScreenResult.none()
+
+        # Main view
+        combined = [None] + list(self.folders)
+        page_items, _ = paginate(combined, self.page)
+        if 0 <= idx < len(page_items):
+            item = page_items[idx]
+            if item is None:
+                # "Другой аккаунт"
+                self._showing_accounts = True
+                self.page = 0
+                return ScreenResult.none()
+            path = folder_path(self.config, self.account_id, item.name)
+            self._set_continuation(path)
+            return ScreenResult.quit()
+        return ScreenResult.none()
+
+    def _show_account_folders(self, aid: int):
+        """Load folders for another account."""
+        folders = []
+        if self.cache:
+            cached = self.cache.get_folders(aid)
+            if cached:
+                from tep.imap_client import FolderInfo
+                folders = [FolderInfo(f["name"], f["raw_name"],
+                                     f.get("unseen", 0), f.get("total", 0))
+                           for f in cached]
+        if not folders:
+            client = self.connections.get(aid)
+            if client:
+                folders = client.get_folders()
+        self._other_folders = folders
+        self._showing_account_folders = aid
+        self._showing_accounts = False
+        self.page = 0
+
+    def _set_continuation(self, path: str):
+        if self.original_command:
+            self._command_continuation = f"{self.original_command} {path}"
+        else:
+            verb = "copy" if self.copy_only else "move"
+            self._command_continuation = f"{verb} {path}"
+
+
+def cross_account_copy(src_client, src_folder: str, uid: str,
+                       dst_client, dst_folder: str) -> str | None:
+    """Copy a message between accounts via fetch + APPEND. Returns error or None."""
+    try:
+        msg = src_client.fetch_message(src_folder, uid)
+        if not msg:
+            return f"Не удалось загрузить письмо #{uid}"
+        raw = msg.as_bytes()
+        # APPEND to destination
+        import imaplib
+        dst_client.select_folder(dst_folder)
+        status, _ = dst_client._conn.append(
+            dst_folder.encode() if isinstance(dst_folder, str) else dst_folder,
+            None, None, raw)
+        if status != "OK":
+            return f"Ошибка APPEND: {status}"
+        return None
+    except Exception as e:
+        return f"Ошибка копирования: {e}"
 
 
 def resolve_command(command: str) -> tuple[str, str]:
