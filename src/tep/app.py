@@ -384,6 +384,7 @@ class App:
         "mark-unread": None,   # reader: immediate, list: "mark-unread " prefill
         "mark-important": None,  # reader: immediate, list: "mark-important " prefill
         "verify": None,  # reader: immediate
+        "linked": None,  # reader: immediate
     }
 
     # Sentinel: screen wants to handle the command immediately, no : mode

@@ -67,6 +67,7 @@ INSTANT_KEYS = {
     "e": "end",
     "g": "grep",
     "v": "verify",
+    "l": "linked",
 }
 
 

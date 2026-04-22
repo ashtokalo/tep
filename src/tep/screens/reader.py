@@ -44,7 +44,8 @@ class ReaderScreen(Screen):
                  msg_info: MessageInfo,
                  all_uids: list[bytes] | None,
                  current_index: int,
-                 cache=None):
+                 cache=None,
+                 skip_linked: bool = False):
         self.config = config
         self.connections = connections
         self.account_id = account_id
@@ -54,9 +55,12 @@ class ReaderScreen(Screen):
         self.all_uids = all_uids  # None if nav not supported (e.g. NewMessages)
         self.cache = cache
         self.current_index = current_index
+        self._skip_linked = skip_linked  # True when opened from linked list
         self._parsed: ParsedMessage | None = None
         self._raw_msg = None  # original email.message.Message for GPG verify
         self._last_verify_result = None
+        self._linked_uids: list[bytes] = []  # related thread UIDs
+        self._linked_loaded = skip_linked  # already done if from linked list
         self._lines: list[str] = []
         self._scroll_offset = 0
         self._account_name = ""
@@ -72,7 +76,7 @@ class ReaderScreen(Screen):
         # Try body cache
         if self.cache and self.config.cache_bodies:
             from tep.cache import _crypto_params
-            salt, _ = _crypto_params(self.config)
+            salt, enc = _crypto_params(self.config)
             raw = self.cache.get_message_body(
                 self.account_id, self.folder_raw, uid, salt=salt)
             if raw:
@@ -168,6 +172,52 @@ class ReaderScreen(Screen):
             p.signature_status = _("none")
 
         self._build_lines()
+        self._start_linked_search()
+
+    def _start_linked_search(self):
+        """Find linked/threaded messages in background."""
+        if self._linked_loaded or not self._raw_msg:
+            return
+
+        # Check cache first
+        if self.cache:
+            cached = self.cache.get_linked_uids(
+                self.account_id, self.folder_raw, self.msg_info.uid)
+            if cached is not None:
+                self._linked_loaded = True
+                # Exclude current message
+                current = self.msg_info.uid.encode() if isinstance(
+                    self.msg_info.uid, str) else self.msg_info.uid
+                self._linked_uids = [u for u in cached if u != current]
+                self._build_lines()
+                return
+
+        # Collect all message IDs from thread headers
+        msg_ids = []
+        for header in ("Message-ID", "In-Reply-To", "References"):
+            val = self._raw_msg.get(header, "")
+            if val:
+                # References can contain multiple IDs separated by whitespace
+                msg_ids.extend(val.split())
+        if not msg_ids:
+            self._linked_loaded = True
+            return
+        from tep.bg_fetch import instance as bg
+        if bg:
+            key = ("linked", self.account_id, self.folder_raw,
+                   self.msg_info.uid)
+            bg.submit(key, self._search_linked_bg, msg_ids)
+
+    def _search_linked_bg(self, msg_ids):
+        """Search for linked messages in background thread."""
+        client = self.connections.get(self.account_id)
+        if not client:
+            return []
+        uids = client.search_thread(self.folder_raw, msg_ids)
+        # Exclude current message
+        current = self.msg_info.uid.encode() if isinstance(
+            self.msg_info.uid, str) else self.msg_info.uid
+        return [u for u in uids if u != current]
 
     def on_bg_result(self, key, result, error) -> bool:
         if (key[0] == "message" and key[1] == self.account_id
@@ -178,6 +228,17 @@ class ReaderScreen(Screen):
             else:
                 self._parsed.text_body = _("(failed to load message)")
                 self._build_lines()
+            return True
+        if (key[0] == "linked" and key[1] == self.account_id
+                and len(key) > 3 and key[3] == self.msg_info.uid):
+            self._linked_loaded = True
+            self._linked_uids = result or []
+            # Cache for all messages in the thread
+            if self._linked_uids and self.cache:
+                self.cache.set_linked_uids(
+                    self.account_id, self.folder_raw,
+                    self.msg_info.uid, self._linked_uids)
+            self._build_lines()
             return True
         return False
 
@@ -214,6 +275,11 @@ class ReaderScreen(Screen):
         else:
             sig_display = dim(sig)
         lines.append(f"{bold(_('Signature:'))} {sig_display}")
+
+        # Linked messages (thread) — hide when already inside linked list
+        if self._linked_uids and not self._skip_linked:
+            count = len(self._linked_uids)
+            lines.append(f"{bold(_('Linked:'))} {cyan(str(count))} {_('messages (l to view)')}")
 
         lines.append("")
 
@@ -376,6 +442,8 @@ class ReaderScreen(Screen):
             return ""  # immediate — flag current message as important
         if cmd == "verify":
             return ""  # immediate — verify PGP signature
+        if cmd == "linked":
+            return ""  # immediate — show linked messages
         if cmd == "export":
             from tep.utils import message_eml_filename
             subject = self._parsed.subject if self._parsed else "message"
@@ -396,7 +464,7 @@ class ReaderScreen(Screen):
         # Try cache first
         if self.cache:
             from tep.cache import _crypto_params
-            salt, _ = _crypto_params(self.config)
+            salt, enc = _crypto_params(self.config)
             cached = self.cache.get_messages_by_uids(
                 self.account_id, self.folder_raw, [uid_str], salt=salt)
             if uid_str in cached:
@@ -427,6 +495,7 @@ class ReaderScreen(Screen):
                     self.config, self.connections,
                     self.account_id, self.folder_raw, self.folder_name,
                     msg, self.all_uids, self.current_index, self.cache,
+                    skip_linked=self._skip_linked,
                 ))
         return ScreenResult.quit()
 
@@ -442,6 +511,7 @@ class ReaderScreen(Screen):
                 self.config, self.connections,
                 self.account_id, self.folder_raw, self.folder_name,
                 msg, self.all_uids, next_idx, self.cache,
+                skip_linked=self._skip_linked,
             ))
         writeln(dim(_("(last message)")))
         return ScreenResult.none()
@@ -458,6 +528,7 @@ class ReaderScreen(Screen):
                 self.config, self.connections,
                 self.account_id, self.folder_raw, self.folder_name,
                 msg, self.all_uids, prev_idx, self.cache,
+                skip_linked=self._skip_linked,
             ))
         writeln(dim(_("(first message)")))
         return ScreenResult.none()

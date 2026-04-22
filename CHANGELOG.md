@@ -4,6 +4,28 @@ All notable changes to tep are documented in this file.
 
 ## [0.2.8] - 2026-04-22
 
+### Linked messages (threading)
+- **Thread detection**: `search_thread()` in `imap_client.py` — searches by
+  `Message-ID`, `In-Reply-To`, `References` IMAP HEADER fields. Finds all
+  messages in a conversation thread.
+- **Reader indicator**: "Связанные: N писем (l для просмотра)" line in
+  message header area when linked messages found. Background search via
+  `bg_fetch`, non-blocking.
+- **`l` instant key** / `:linked` command — opens linked messages list.
+  `linked.py` command creates a `MessagesScreen` with pre-set UIDs
+  (`_static_uids` flag prevents bg refresh from overwriting them).
+- **Skip redundant search**: when opening a message from the linked list,
+  `skip_linked=True` is passed to `ReaderScreen` — no linked search runs,
+  no indicator shown. On `q` user returns to the linked list.
+- **Linked UIDs cache**: `linked_messages` table in SQLite cache. When
+  thread search completes, results are cached for ALL UIDs in the group
+  (reverse mapping). Opening any thread member from the main list is
+  instant on subsequent visits.
+- **Static UIDs protection**: `MessagesScreen._static_uids` flag —
+  `invalidate_full()` preserves UIDs (only resets page cache),
+  `on_bg_result()` ignores "uids" results. Fixes bug where IDLE
+  notifications would overwrite the linked list with full folder contents.
+
 ### Unified command system (`screens/commands/`)
 - All TUI commands extracted from screen classes into standalone modules
   under `screens/commands/`. Each command in its own file, dispatched via

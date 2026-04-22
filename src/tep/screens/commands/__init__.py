@@ -97,6 +97,7 @@ _COMMANDS = {
     "cd": "tep.screens.commands.cd",
     "help": "tep.screens.commands.help",
     "cache": "tep.screens.commands.cache",
+    "linked": "tep.screens.commands.linked",
 }
 
 

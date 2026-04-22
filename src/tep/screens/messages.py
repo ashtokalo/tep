@@ -35,6 +35,7 @@ class MessagesScreen(Screen):
         self.total_pages = 0
         self._all_uids: list = []  # all UIDs, newest first
         self._uids_loaded = False  # True after first _load_uids call
+        self._static_uids = False  # True = pre-set UIDs, no bg refresh
         self._page_messages: list[MessageInfo] = []  # current page only
         self._cached_page: int = -1  # which page is cached
         self._page_loaded_at: float = 0  # timestamp of last page fetch
@@ -93,6 +94,10 @@ class MessagesScreen(Screen):
         """Load UIDs from cache first, then start background IMAP refresh."""
         self._uids_loaded = True
 
+        if self._static_uids:
+            # Pre-set UIDs (e.g. linked messages) — no refresh
+            return
+
         # Try cached UIDs
         if self.cache:
             cached_uids = self.cache.get_folder_uids(
@@ -136,7 +141,7 @@ class MessagesScreen(Screen):
         cached_by_uid = {}
         if self.cache:
             from tep.cache import _crypto_params
-            salt, _ = _crypto_params(self.config)
+            salt, enc = _crypto_params(self.config)
             cached_by_uid = self.cache.get_messages_by_uids(
                 self.account_id, self.folder_raw, page_uids, salt=salt)
 
@@ -199,7 +204,7 @@ class MessagesScreen(Screen):
             self._bg_loading = False
             return True
 
-        if key[0] == "uids" and key[1] == self.account_id:
+        if key[0] == "uids" and key[1] == self.account_id and not self._static_uids:
             self._bg_loading = False
             self._all_uids = result
             self.total_pages = max(1, math.ceil(
@@ -252,6 +257,11 @@ class MessagesScreen(Screen):
 
     def invalidate_full(self):
         """Full reset — reload UIDs and headers (e.g. structural change)."""
+        if self._static_uids:
+            # Pre-set UIDs — only invalidate page cache, keep UIDs
+            self._cached_page = -1
+            self._page_loaded_at = 0
+            return
         self._all_uids = []
         self._uids_loaded = False
         self._cached_page = -1
@@ -301,6 +311,7 @@ class MessagesScreen(Screen):
                 self.config, self.connections,
                 self.account_id, self.folder_raw, self.folder_name,
                 msg_info, self._all_uids, absolute_idx, self.cache,
+                skip_linked=self._static_uids,
             ))
         return ScreenResult.none()
 

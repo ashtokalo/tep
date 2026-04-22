@@ -496,6 +496,30 @@ class ImapClient:
             logger.error("Failed to get UIDs: %s", e)
             return []
 
+    def search_thread(self, folder_name: str,
+                      message_ids: list[str]) -> list[bytes]:
+        """Find related messages by Message-ID, In-Reply-To, References.
+        Searches for messages that reference any of the given message IDs,
+        or are referenced by them. Returns UIDs."""
+        if not message_ids or not self._conn:
+            return []
+        self.select_folder(folder_name)
+        all_uids = set()
+        for mid in message_ids:
+            mid = mid.strip().strip("<>")
+            if not mid:
+                continue
+            # Search messages that have this ID in References or In-Reply-To
+            for header in ("References", "In-Reply-To", "Message-ID"):
+                try:
+                    status, data = self._conn.uid(
+                        "search", None, f'HEADER {header} "{mid}"')
+                    if status == "OK" and data and data[0]:
+                        all_uids.update(data[0].split())
+                except Exception:
+                    pass
+        return sorted(all_uids, reverse=True)
+
     def search_text(self, folder_name: str, query: str,
                     constraint_uids: list[bytes] | None = None) -> list[bytes]:
         """Pure server-side IMAP TEXT search. Returns matching UIDs (newest first).

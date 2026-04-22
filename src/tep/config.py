@@ -31,6 +31,7 @@ DEFAULT_ALIASES = {
     "verify": [],
     "mkdir": [],
     "cache": [],
+    "linked": [],
 }
 
 

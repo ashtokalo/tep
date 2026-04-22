@@ -104,6 +104,13 @@ class Cache:
                 use_count INTEGER DEFAULT 0,
                 PRIMARY KEY (email, name)
             );
+            CREATE TABLE IF NOT EXISTS linked_messages (
+                account_id INTEGER,
+                folder TEXT,
+                uid TEXT,
+                linked_uids TEXT DEFAULT '',
+                PRIMARY KEY (account_id, folder, uid)
+            );
         """)
         # Migrations
         try:
@@ -331,6 +338,44 @@ class Cache:
                 return None
         return data
 
+    # --- Linked messages (thread cache) ---
+
+    def get_linked_uids(self, account_id: int, folder: str,
+                        uid: str) -> list[bytes] | None:
+        """Return cached linked UIDs for a message, or None if not cached."""
+        if not self._conn:
+            return None
+        cur = self._conn.execute(
+            "SELECT linked_uids FROM linked_messages "
+            "WHERE account_id=? AND folder=? AND uid=?",
+            (account_id, folder, uid),
+        )
+        row = cur.fetchone()
+        if not row or not row[0]:
+            return None
+        return [u.encode() for u in row[0].split(",")]
+
+    def set_linked_uids(self, account_id: int, folder: str,
+                        uid: str, linked_uids: list[bytes]):
+        """Cache linked UIDs for a message. Also stores the reverse mapping
+        for every UID in the group so any thread member can find the rest."""
+        if not self._conn:
+            return
+        all_uids = [uid.encode() if isinstance(uid, str) else uid]
+        all_uids.extend(linked_uids)
+        uid_strs = list(dict.fromkeys(
+            u.decode() if isinstance(u, bytes) else str(u) for u in all_uids))
+        for u in uid_strs:
+            others = [x for x in uid_strs if x != u]
+            if not others:
+                continue
+            val = ",".join(others)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO linked_messages VALUES (?,?,?,?)",
+                (account_id, folder, u, val),
+            )
+        self._conn.commit()
+
     # --- Contacts ---
 
     _NOREPLY_PREFIXES = (
@@ -421,7 +466,7 @@ class Cache:
             self._conn.execute("DELETE FROM messages WHERE account_id=?", (account_id,))
         else:
             for table in ("folders", "messages", "folder_uids",
-                          "message_bodies", "contacts"):
+                          "message_bodies", "contacts", "linked_messages"):
                 self._conn.execute(f"DELETE FROM {table}")
         self._conn.commit()
         self._conn.execute("VACUUM")
@@ -437,7 +482,7 @@ class Cache:
         if not self._conn:
             return stats
         for table in ("folders", "messages", "folder_uids",
-                      "message_bodies", "contacts"):
+                      "message_bodies", "contacts", "linked_messages"):
             try:
                 cur = self._conn.execute(f"SELECT COUNT(*) FROM {table}")
                 stats["tables"][table] = cur.fetchone()[0]
