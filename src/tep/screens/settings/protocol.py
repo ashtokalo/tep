@@ -2,6 +2,7 @@
 
 from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.input import read_input_cooked, read_password
 from tep.screens.base import Screen, ScreenResult
@@ -31,35 +32,35 @@ class _ProtocolSettingsBase(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return ["настройки", "аккаунты",
+        return [_("settings"), _("accounts"),
                 self._acc.get("name", "?"), self._protocol]
 
     def render(self):
         a = self._acc
         login_val = a.get(self._login_field, "")
         if self._login_optional:
-            login_status = login_val or dim("(используется общий)")
-            login_label = "Логин (опц.)"
+            login_status = login_val or dim(_("(uses shared)"))
+            login_label = _("Login (opt.)")
         else:
             login_status = login_val
-            login_label = "Логин"
-        cmd_status = a.get(self._password_cmd_field, "") or dim("(не задана)")
+            login_label = _("Login")
+        cmd_status = a.get(self._password_cmd_field, "") or dim(_("(not set)"))
         if self._password_optional:
-            pw_status = (green("задан") if a.get(self._password_field)
-                         else dim("(используется общий)"))
-            cmd_label = "Команда для пароля (опц.)"
-            pw_label = "Пароль (опц.)"
+            pw_status = (green(_("set")) if a.get(self._password_field)
+                         else dim(_("(uses shared)")))
+            cmd_label = _("Password command (opt.)")
+            pw_label = _("Password (opt.)")
         else:
-            pw_status = green("задан") if a.get(self._password_field) else dim("(нет)")
-            cmd_label = "Команда для пароля"
-            pw_label = "Пароль"
+            pw_status = green(_("set")) if a.get(self._password_field) else dim(_("(none)"))
+            cmd_label = _("Password command")
+            pw_label = _("Password")
         rows = [
-            f"Сервер: {a.get(self._server_field, '')}",
-            f"Порт: {a.get(self._port_field, self._default_port)}",
+            _("Server: {value}").format(value=a.get(self._server_field, '')),
+            _("Port: {value}").format(value=a.get(self._port_field, self._default_port)),
             f"{login_label}: {login_status}",
             f"{cmd_label}: {cmd_status}",
             f"{pw_label}: {pw_status}",
-            "Проверить подключение",
+            _("Test connection"),
         ]
         render_list_items(rows)
         render_hint(self.get_hint())
@@ -80,18 +81,18 @@ class _ProtocolSettingsBase(Screen):
         return ScreenResult.none()
 
     def _edit_server(self) -> ScreenResult:
-        v = read_input_cooked(f"{self._protocol} сервер: ",
+        v = read_input_cooked(_("{protocol} server: ").format(protocol=self._protocol),
                               prefill=self._acc.get(self._server_field, ""))
         if v is None:
             return ScreenResult.none()
         self._acc[self._server_field] = v.strip()
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_port(self) -> ScreenResult:
         v = read_input_cooked(
-            f"{self._protocol} порт: ",
+            _("{protocol} port: ").format(protocol=self._protocol),
             prefill=str(self._acc.get(self._port_field, self._default_port)))
         if v is None:
             return ScreenResult.none()
@@ -101,18 +102,19 @@ class _ProtocolSettingsBase(Screen):
         try:
             self._acc[self._port_field] = int(v)
         except ValueError:
-            writeln(red(f"Неверный порт: {v}"))
+            writeln(red(_("Invalid port: {value}").format(value=v)))
             return ScreenResult.none()
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_login(self) -> ScreenResult:
         if self._login_optional:
-            writeln(dim(f"Логин для {self._protocol}. "
-                        "Пусто = использовать общий логин аккаунта."))
+            writeln(dim(_("Login for {protocol}. Empty = use shared account login.").format(
+                protocol=self._protocol)))
         v = read_input_cooked(
-            f"{self._protocol + ' ' if self._login_optional else ''}Логин: ",
+            _("{protocol} Login: ").format(protocol=self._protocol + ' ') if self._login_optional
+            else _("Login: "),
             prefill=self._acc.get(self._login_field, ""))
         if v is None:
             return ScreenResult.none()
@@ -125,14 +127,15 @@ class _ProtocolSettingsBase(Screen):
         else:
             self._acc[self._login_field] = v
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_password_cmd(self) -> ScreenResult:
         writeln(dim(self._password_cmd_hint()))
         writeln(dim(self._password_cmd_clear_hint()))
         v = read_input_cooked(
-            f"{self._protocol + ' ' if self._password_optional else ''}Команда: ",
+            _("{protocol} Command: ").format(protocol=self._protocol + ' ') if self._password_optional
+            else _("Command: "),
             prefill=self._acc.get(self._password_cmd_field, ""))
         if v is None:
             return ScreenResult.none()
@@ -143,52 +146,48 @@ class _ProtocolSettingsBase(Screen):
             pw = run_password_cmd(v)
             if pw:
                 self._acc[self._password_field] = pw
-                writeln(green("Команда сохранена, пароль получен."))
+                writeln(green(_("Command saved, password obtained.")))
             else:
-                writeln(red("Команда сохранена, но пароль не получен "
-                            "— проверьте её работу."))
+                writeln(red(_("Command saved, but password not obtained — check the command.")))
         else:
             self._acc.pop(self._password_cmd_field, None)
-            writeln("Команда очищена.")
+            writeln(_("Command cleared."))
         self.config.save()
         return ScreenResult.none()
 
     def _password_cmd_hint(self) -> str:
         if self._password_optional:
-            return (f"Shell-команда для {self._protocol}-пароля "
-                    "(например: pass show smtp/sendgrid).")
-        return ("Shell-команда, печатающая пароль в stdout "
-                "(например: pass show email/work).")
+            return _("Shell command for {protocol} password (e.g.: pass show smtp/sendgrid).").format(
+                protocol=self._protocol)
+        return _("Shell command that prints password to stdout (e.g.: pass show email/work).")
 
     def _password_cmd_clear_hint(self) -> str:
         if self._password_optional:
-            return (f"Пустое значение = очистить "
-                    f"(использовать общий пароль или {self._protocol}-пароль).")
-        return "Пустое значение = очистить (использовать обычный пароль)."
+            return _("Empty = clear (use shared or {protocol} password).").format(
+                protocol=self._protocol)
+        return _("Empty = clear (use regular password).")
 
     def _edit_password(self) -> ScreenResult:
         if self._acc.get(self._password_cmd_field):
             if self._password_optional:
-                writeln(yellow(f"Внимание: задана команда для "
-                               f"{self._protocol}-пароля — она в приоритете."))
+                writeln(yellow(_("Note: password command is set for {protocol} — it takes priority.").format(
+                    protocol=self._protocol)))
             else:
-                writeln(yellow("Внимание: задана команда для пароля "
-                               "— она в приоритете"))
-                writeln(yellow("над обычным паролем. Очистите её, "
-                               "чтобы пароль использовался."))
+                writeln(yellow(_("Note: password command is set — it takes priority.")))
+                writeln(yellow(_("Clear it to use the regular password.")))
         if self._password_optional:
-            writeln(dim(f"Пустой ввод не изменяет текущий "
-                        f"{self._protocol}-пароль."))
-        prompt = (f"{self._protocol}-пароль (пусто = не менять): "
+            writeln(dim(_("Empty input does not change the current {protocol} password.").format(
+                protocol=self._protocol)))
+        prompt = (_("{protocol} password (empty = no change): ").format(protocol=self._protocol)
                   if self._password_optional
-                  else "Пароль (пусто = не менять): ")
+                  else _("Password (empty = no change): "))
         p = read_password(prompt)
         if p is None:
             return ScreenResult.none()
         if p:
             self._acc[self._password_field] = p
             self.config.save()
-            writeln("Сохранено.")
+            writeln(_("Saved."))
         return ScreenResult.none()
 
     def _test_connection(self) -> ScreenResult:
@@ -196,7 +195,7 @@ class _ProtocolSettingsBase(Screen):
         raise NotImplementedError
 
     def get_hint(self):
-        return "q-назад  h-помощь"
+        return _("q:back h:help")
 
 
 class ImapSettingsScreen(_ProtocolSettingsBase):
@@ -215,7 +214,7 @@ class ImapSettingsScreen(_ProtocolSettingsBase):
 
     def _test_connection(self) -> ScreenResult:
         a = self._acc
-        writeln("Проверка IMAP...")
+        writeln(_("Testing IMAP..."))
         imap = ImapClient()
         err = imap.connect(a["imap_server"], int(a.get("imap_port", 993)),
                            a.get("login", ""), a.get("password", ""))
@@ -246,7 +245,7 @@ class SmtpSettingsScreen(_ProtocolSettingsBase):
         from tep.smtp_client import SmtpClient
         a = self._acc
         smtp_login, smtp_password = get_smtp_credentials(a)
-        writeln("Проверка SMTP...")
+        writeln(_("Testing SMTP..."))
         smtp = SmtpClient()
         err = smtp.test_connection(a["smtp_server"], int(a.get("smtp_port", 587)),
                                    smtp_login, smtp_password)

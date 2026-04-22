@@ -6,6 +6,8 @@ import ssl
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from tep.i18n import _
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,7 +81,7 @@ class SmtpClient:
                     policy=_email.policy.SMTP)
                 sig = sign_mime(content_crlf, gpg_key)
                 if not sig:
-                    return "Не удалось подписать письмо (GPG)", b""
+                    return _("Failed to sign message (GPG)"), b""
                 # Build multipart/signed manually to preserve exact
                 # signed bytes (MIMEMultipart.attach re-serializes)
                 boundary = make_msgid().strip("<>").replace("@", ".")
@@ -95,7 +97,7 @@ class SmtpClient:
                 recipients = to_addrs + cc_addrs + (bcc_addrs or [])
                 enc = encrypt_mime(content.as_bytes(), recipients, gpg_key)
                 if not enc:
-                    return "Не удалось зашифровать письмо (GPG)", b""
+                    return _("Failed to encrypt message (GPG)"), b""
                 encrypted = MIMEMultipart(
                     _subtype="encrypted",
                     protocol="application/pgp-encrypted",
@@ -186,11 +188,11 @@ class SmtpClient:
 
             return None, msg_bytes
         except smtplib.SMTPAuthenticationError:
-            return "Ошибка аутентификации SMTP", b""
+            return _("SMTP authentication error"), b""
         except smtplib.SMTPException as e:
-            return f"Ошибка SMTP: {e}", b""
+            return _("SMTP error: {e}").format(e=e), b""
         except Exception as e:
-            return f"Ошибка отправки: {e}", b""
+            return _("Send error: {e}").format(e=e), b""
 
     def send_and_save(self, config_account: dict, imap_client,
                       to_addrs: list[str], cc_addrs: list[str],
@@ -243,4 +245,4 @@ class SmtpClient:
                     smtp.login(login, password)
             return None
         except Exception as e:
-            return f"Ошибка SMTP: {e}"
+            return _("SMTP error: {e}").format(e=e)

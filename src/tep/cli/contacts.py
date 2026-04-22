@@ -3,6 +3,8 @@
 import json
 import sys
 
+from tep.i18n import _
+
 
 def _parse_vcard_stream(text: str) -> list[tuple[str, str]]:
     """Parse vCard stream into [(email, name)] pairs.
@@ -103,13 +105,13 @@ def run(cmd: str, args: list[str], fmt: str = "text") -> int:
                 with open(path, "r", encoding="utf-8") as f:
                     content = f.read()
             except Exception as e:
-                print(f"Ошибка чтения: {e}", file=sys.stderr)
+                print(_("Read error: {e}").format(e=e), file=sys.stderr)
                 return 1
         else:
             if sys.stdin.isatty():
-                print("Использование: tep contacts-import <file>",
+                print(_("Usage: tep contacts-import <file>"),
                       file=sys.stderr)
-                print("  или: cat contacts.vcf | tep contacts-import",
+                print("  " + _("or: cat contacts.vcf | tep contacts-import"),
                       file=sys.stderr)
                 return 1
             content = sys.stdin.read()
@@ -125,19 +127,19 @@ def run(cmd: str, args: list[str], fmt: str = "text") -> int:
             contacts = _parse_vcard_stream(content)
 
         if not contacts:
-            print("Контакты не найдены в файле.", file=sys.stderr)
+            print(_("No contacts found in file."), file=sys.stderr)
             return 1
 
         cache = Cache()
         cache.open()
         cache.add_contacts(contacts)
         cache.close()
-        print(f"Импортировано: {len(contacts)} контактов")
+        print(_("Imported: {count} contacts").format(count=len(contacts)))
         return 0
 
     if cmd == "contacts-search":
         if not args:
-            print("Использование: tep contacts-search <запрос>", file=sys.stderr)
+            print(_("Usage: tep contacts-search <query>"), file=sys.stderr)
             return 1
         query = " ".join(args)
         cache = Cache()
@@ -149,7 +151,7 @@ def run(cmd: str, args: list[str], fmt: str = "text") -> int:
             print(json.dumps(data, ensure_ascii=False, indent=2))
         else:
             if not results:
-                print("Ничего не найдено.")
+                print(_("Nothing found."))
                 return 0
             for email, name in results:
                 print(_format_vcard(email, name))
@@ -163,8 +165,8 @@ def run(cmd: str, args: list[str], fmt: str = "text") -> int:
         cache._conn.commit()
         count = cache._conn.execute("SELECT changes()").fetchone()[0]
         cache.close()
-        print(f"Удалено: {count} контактов")
+        print(_("Deleted: {count} contacts").format(count=count))
         return 0
 
-    print(f"Неизвестная команда: {cmd}", file=sys.stderr)
+    print(_("Unknown command: {cmd}").format(cmd=cmd), file=sys.stderr)
     return 1

@@ -7,6 +7,7 @@ import re as _re
 from tep.cli._helpers import (
     error, message_path, resolve_account, resolve_folder, get_grep_cache_path,
 )
+from tep.i18n import _
 
 
 def run(config, connections, positional, page, page_size, output, preview):
@@ -17,29 +18,29 @@ def run(config, connections, positional, page, page_size, output, preview):
 def run_search(config, connections, positional, page, page_size, output,
                imap_only: bool, cmd_name: str):
     if not positional:
-        error(f'Использование: tep {cmd_name} "текст" [/аккаунт[/папка]]')
+        error(_('Usage: tep {cmd} "text" [/account[/folder]]').format(cmd=cmd_name))
         return 1
     query = positional[0]
     scope = positional[1] if len(positional) > 1 else None
     targets = []
     if scope:
         if not scope.startswith("/"):
-            error(f"Путь должен начинаться с /: {scope}")
+            error(_("Path must start with /: {path}").format(path=scope))
             return 1
         parts = scope.lstrip("/").split("/", 1)
         if not parts or not parts[0]:
-            error("Не указан аккаунт")
+            error(_("Account not specified"))
             return 1
         account_id = resolve_account(config, parts[0])
         if account_id is None:
-            error(f"Аккаунт не найден: {parts[0]}")
+            error(_("Account not found: {name}").format(name=parts[0]))
             return 1
         acc = config.get_account(account_id)
         aname = acc.get("name", "?") if acc else "?"
         if len(parts) > 1:
             folder_raw = resolve_folder(config, connections, account_id, parts[1])
             if folder_raw is None:
-                error(f"Папка не найдена: {parts[1]}")
+                error(_("Folder not found: {name}").format(name=parts[1]))
                 return 1
             targets.append((account_id, folder_raw, aname))
         else:
@@ -134,7 +135,8 @@ def run_search(config, connections, positional, page, page_size, output,
                          ensure_ascii=False, indent=2))
     else:
         from tep.utils import format_date_list, sanitize
-        print(f'{cmd_name} "{query}": найдено {total} (стр. {page} из {total_pages})')
+        print(_('{cmd} "{query}": found {total} (p. {page} of {total_pages})').format(
+            cmd=cmd_name, query=query, total=total, page=page, total_pages=total_pages))
         for r in page_results:
             client = connections.get(r["account_id"])
             path = message_path(config, client, r["account_id"], r["folder"], r["uid"])

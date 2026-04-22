@@ -1,7 +1,7 @@
 """Message path parsing for unified commands.
 
 Path format: /account_index/folder_name/#uid
-Examples: /1/INBOX/#12345, /1/#12345 (folder auto-detected), /2/Архив/#999
+Examples: /1/INBOX/#12345, /1/#12345 (folder auto-detected), /2/Archive/#999
 """
 
 from dataclasses import dataclass

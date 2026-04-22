@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import (
     PAGE_SIZE,
     render_hint,
@@ -83,10 +84,10 @@ class ReaderScreen(Screen):
         client = self.connections.get(self.account_id)
         if not client:
             self._parsed = ParsedMessage()
-            self._parsed.text_body = "(нет подключения)"
+            self._parsed.text_body = _("(no connection)")
             self._parsed.from_addr = self.msg_info.sender
             self._parsed.subject = self.msg_info.subject
-            self._parsed.signature_status = "нет"
+            self._parsed.signature_status = _("none")
             self._build_lines()
             return
 
@@ -95,7 +96,7 @@ class ReaderScreen(Screen):
         self._parsed.subject = self.msg_info.subject
         self._parsed.date = self.msg_info.date
         self._parsed.text_body = ""
-        self._parsed.signature_status = "нет"
+        self._parsed.signature_status = _("none")
         self._build_lines()
 
         from tep.bg_fetch import instance as bg
@@ -135,7 +136,7 @@ class ReaderScreen(Screen):
             self._parsed = ParsedMessage()
             self._parsed.subject = self.msg_info.subject
             self._parsed.from_addr = self.msg_info.sender
-            self._parsed.text_body = f"(ошибка разбора письма: {e})"
+            self._parsed.text_body = _("(message parse error: {error})").format(error=e)
 
         # Collect contacts
         if self.cache and self._parsed:
@@ -157,9 +158,9 @@ class ReaderScreen(Screen):
                 if acc and acc.get("gpg_verify_all"):
                     self._verify_signature()
                 else:
-                    p.signature_status = "есть, не проверялась"
+                    p.signature_status = _("present, not verified")
         else:
-            p.signature_status = "нет"
+            p.signature_status = _("none")
 
         self._build_lines()
 
@@ -170,7 +171,7 @@ class ReaderScreen(Screen):
             if result:
                 self._on_message_loaded(result)
             else:
-                self._parsed.text_body = "(не удалось загрузить письмо)"
+                self._parsed.text_body = _("(failed to load message)")
                 self._build_lines()
             return True
         return False
@@ -179,47 +180,47 @@ class ReaderScreen(Screen):
         """Build display lines from parsed message."""
         p = self._parsed
         if not p:
-            self._lines = ["(не удалось загрузить письмо)"]
+            self._lines = [_("(failed to load message)")]
             return
 
         from tep.utils import sanitize
         lines = []
-        lines.append(f"{bold('От:')} {sanitize(p.from_addr)}")
-        lines.append(f"{bold('Кому:')} {sanitize(p.to_addr)}")
+        lines.append(f"{bold(_('From:'))} {sanitize(p.from_addr)}")
+        lines.append(f"{bold(_('To:'))} {sanitize(p.to_addr)}")
         if p.cc_addr:
-            lines.append(f"{bold('Копия:')} {sanitize(p.cc_addr)}")
-        lines.append(f"{bold('Дата:')} {format_date_full(p.date)}")
-        lines.append(f"{bold('Тема:')} {sanitize(p.subject)}")
+            lines.append(f"{bold(_('Cc:'))} {sanitize(p.cc_addr)}")
+        lines.append(f"{bold(_('Date:'))} {format_date_full(p.date)}")
+        lines.append(f"{bold(_('Subject:'))} {sanitize(p.subject)}")
 
         # Encryption status
         if p.pgp_encrypted:
-            lines.append(f"{bold('Шифрование:')} {green('зашифровано')}")
+            lines.append(f"{bold(_('Encryption:'))} {green(_('encrypted'))}")
 
         # Signature status
-        sig = p.signature_status or "нет"
-        if sig == "подтверждена":
+        sig = p.signature_status or _("none")
+        if sig == _("verified"):
             sig_display = green(sig)
             if p.signature_info:
                 sig_display += f" ({p.signature_info})"
-        elif sig == "недействительна":
+        elif sig == _("invalid"):
             sig_display = red(sig)
-        elif sig in ("не проверена — ключ не найден", "есть, не проверялась"):
+        elif sig in (_("not verified — key not found"), _("present, not verified")):
             sig_display = yellow(sig)
         else:
             sig_display = dim(sig)
-        lines.append(f"{bold('Подпись:')} {sig_display}")
+        lines.append(f"{bold(_('Signature:'))} {sig_display}")
 
         lines.append("")
 
         # Body
-        body = p.text_body or "(пустое письмо)"
+        body = p.text_body or _("(empty message)")
         for line in body.splitlines():
             lines.append(line)
 
         # Attachments
         if p.attachments:
             lines.append("")
-            lines.append(dim("--- Вложения ---"))
+            lines.append(dim(_("--- Attachments ---")))
             for i, att in enumerate(p.attachments):
                 idx = i % 10
                 lines.append(f"[{idx}] {att.filename} ({format_size(att.size)})")
@@ -253,15 +254,15 @@ class ReaderScreen(Screen):
     def _apply_verify_result(self, result: dict):
         p = self._parsed
         if result["valid"]:
-            p.signature_status = "подтверждена"
+            p.signature_status = _("verified")
             if result.get("uid"):
                 p.signature_info = result["uid"]
         elif result.get("error") == "no_key":
             key_id = result.get("key_id", "")
-            p.signature_status = f"ключ не найден ({key_id})" if key_id else "ключ не найден"
+            p.signature_status = _("key not found ({key_id})").format(key_id=key_id) if key_id else _("key not found")
             p.signature_info = ""
         else:
-            p.signature_status = "недействительна"
+            p.signature_status = _("invalid")
             p.signature_info = ""
 
     def resolve_index(self, idx: int) -> str | None:
@@ -320,7 +321,7 @@ class ReaderScreen(Screen):
         # Scroll indicator
         remaining = len(self._lines) - self._scroll_offset - lines_shown
         if remaining > 0:
-            writeln(dim(f"-- ещё {remaining} строк (j/↓/Space) --"))
+            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(count=remaining)))
 
         render_hint(self.get_hint(), self.get_loading_text())
 
@@ -425,7 +426,7 @@ class ReaderScreen(Screen):
     def go_next(self) -> ScreenResult:
         """Navigate to next message."""
         if not self.all_uids:
-            writeln(dim("(навигация недоступна)"))
+            writeln(dim(_("(navigation unavailable)")))
             return ScreenResult.none()
         next_idx = self.current_index + 1
         msg = self._fetch_by_index(next_idx)
@@ -435,13 +436,13 @@ class ReaderScreen(Screen):
                 self.account_id, self.folder_raw, self.folder_name,
                 msg, self.all_uids, next_idx, self.cache,
             ))
-        writeln(dim("(последнее письмо)"))
+        writeln(dim(_("(last message)")))
         return ScreenResult.none()
 
     def go_prev(self) -> ScreenResult:
         """Navigate to previous message."""
         if not self.all_uids:
-            writeln(dim("(навигация недоступна)"))
+            writeln(dim(_("(navigation unavailable)")))
             return ScreenResult.none()
         prev_idx = self.current_index - 1
         msg = self._fetch_by_index(prev_idx)
@@ -451,11 +452,11 @@ class ReaderScreen(Screen):
                 self.account_id, self.folder_raw, self.folder_name,
                 msg, self.all_uids, prev_idx, self.cache,
             ))
-        writeln(dim("(первое письмо)"))
+        writeln(dim(_("(first message)")))
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  →/←-след/пред  d-удалить  r-ответить  f-переслать  x-сохранить  v-подпись  u-непрочитано  i-важное  h-помощь"
+        return _("q:back d:del r:reply f:fwd x:export v:verify u:unread i:flag h:help")
 
 
     # _MovePicker and _BulkMovePicker replaced by FolderPicker in _helpers.py

@@ -218,7 +218,10 @@ def read_input_cooked(prompt: str, prefill: str | None = None,
                              completer=completer)
 
 
-def read_password(prompt: str = "Пароль: ") -> str | None:
+def read_password(prompt: str = "") -> str | None:
     """Read password without echo. Returns None if cancelled."""
     from tep.line_editor import LineEditor
+    if not prompt:
+        from tep.i18n import _
+        prompt = _("Password: ")
     return LineEditor().read(prompt, hidden=True)

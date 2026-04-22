@@ -3,12 +3,13 @@
 import json
 
 from tep.cli._helpers import error, resolve_uid_path
+from tep.i18n import _
 
 
 def run_seen(config, connections, positional, output, seen: bool):
     cmd_name = "mr" if seen else "mur"
     if not positional:
-        error(f"Использование: tep {cmd_name} /аккаунт/#UID [...]")
+        error(_("Usage: tep {cmd} /account/#UID [...]").format(cmd=cmd_name))
         return 1
     by_target: dict[tuple, list[str]] = {}
     errors = 0
@@ -23,7 +24,7 @@ def run_seen(config, connections, positional, output, seen: bool):
     for (account_id, folder_raw), uids in by_target.items():
         client = connections.get(account_id)
         if not client:
-            error(f"Нет подключения к аккаунту {account_id}")
+            error(_("No connection to account {id}").format(id=account_id))
             errors += len(uids)
             continue
         n, e = client.set_seen_batch(folder_raw, uids, seen)
@@ -33,16 +34,16 @@ def run_seen(config, connections, positional, output, seen: bool):
         key = "marked_read" if seen else "marked_unread"
         print(json.dumps({key: changed, "errors": errors}, ensure_ascii=False))
     else:
-        verb = "прочитанными" if seen else "непрочитанными"
-        suffix = f", ошибок: {errors}" if errors else ""
-        print(f"Помечено {verb}: {changed}{suffix}")
+        verb = _("as read") if seen else _("as unread")
+        suffix = (", " + _("errors: {count}").format(count=errors)) if errors else ""
+        print(_("Marked {verb}: {count}").format(verb=verb, count=changed) + suffix)
     return 1 if errors and not changed else 0
 
 
 def run_flagged(config, connections, positional, output, flagged: bool):
     cmd_name = "mi" if flagged else "mni"
     if not positional:
-        error(f"Использование: tep {cmd_name} /аккаунт/#UID [...]")
+        error(_("Usage: tep {cmd} /account/#UID [...]").format(cmd=cmd_name))
         return 1
     by_target: dict[tuple, list[str]] = {}
     errors = 0
@@ -57,7 +58,7 @@ def run_flagged(config, connections, positional, output, flagged: bool):
     for (account_id, folder_raw), uids in by_target.items():
         client = connections.get(account_id)
         if not client:
-            error(f"Нет подключения к аккаунту {account_id}")
+            error(_("No connection to account {id}").format(id=account_id))
             errors += len(uids)
             continue
         n, e = client.set_flagged_batch(folder_raw, uids, flagged)
@@ -67,7 +68,7 @@ def run_flagged(config, connections, positional, output, flagged: bool):
         key = "marked_important" if flagged else "marked_not_important"
         print(json.dumps({key: changed, "errors": errors}, ensure_ascii=False))
     else:
-        verb = "важными" if flagged else "неважными"
-        suffix = f", ошибок: {errors}" if errors else ""
-        print(f"Помечено {verb}: {changed}{suffix}")
+        verb = _("as important") if flagged else _("as not important")
+        suffix = (", " + _("errors: {count}").format(count=errors)) if errors else ""
+        print(_("Marked {verb}: {count}").format(verb=verb, count=changed) + suffix)
     return 1 if errors and not changed else 0

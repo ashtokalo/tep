@@ -3,8 +3,10 @@
 import logging
 
 from tep.cache import Cache
+from tep.i18n import _
 from tep.config import Config
 from tep.display import (
+
     format_account_row,
     paginate,
     render_hint,
@@ -37,7 +39,7 @@ class AccountsScreen(Screen):
         total_unseen = sum(self._unseen_counts.values())
         items.append({
             "type": "new_messages",
-            "name": "Новые письма",
+            "name": _("New messages"),
             "unseen": total_unseen,
         })
         # Real accounts
@@ -52,7 +54,7 @@ class AccountsScreen(Screen):
                 "error": self.connection_errors.get(aid),
             })
         # Settings
-        items.append({"type": "settings", "name": "настройки"})
+        items.append({"type": "settings", "name": _("settings")})
         return items
 
     def _load_unseen(self):
@@ -87,7 +89,7 @@ class AccountsScreen(Screen):
                 ))
 
         render_list_items(rows)
-        render_hint("q-выход  h-помощь")
+        render_hint(_("q:quit h:help"))
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -120,4 +122,4 @@ class AccountsScreen(Screen):
         self._loaded = False
 
     def get_hint(self) -> str:
-        return "q-выход  h-помощь"
+        return _("q:quit h:help")

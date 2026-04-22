@@ -1,6 +1,7 @@
 """Shared logic for reply, reply-all, forward."""
 
 from tep.display import render_status, writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -17,7 +18,7 @@ def run_reply(ctx, cmd: str, args: str) -> ScreenResult:
     ref = refs[0]  # reply/forward works on one message
     client = ctx.get_client(ref.account_id)
     if not client:
-        writeln(red("Нет подключения"))
+        writeln(red(_("No connection")))
         return ScreenResult.none()
 
     acc = ctx.config.get_account(ref.account_id)
@@ -25,10 +26,10 @@ def run_reply(ctx, cmd: str, args: str) -> ScreenResult:
         return ScreenResult.none()
 
     # Fetch and parse
-    render_status("Загрузка письма...")
+    render_status(_("Loading message..."))
     msg = client.fetch_message(ref.folder_raw, ref.uid)
     if not msg:
-        writeln(red("Не удалось загрузить письмо"))
+        writeln(red(_("Failed to load message")))
         return ScreenResult.none()
 
     from tep.mime_handler import parse_message
@@ -44,7 +45,7 @@ def run_reply(ctx, cmd: str, args: str) -> ScreenResult:
     from tep.screens._helpers import gpg_defaults
     gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
 
-    # Quick send (reply 0 Спасибо)
+    # Quick send (reply 0 Thanks)
     if quick_text and cmd != "forward":
         return _quick_send(ctx, acc, client, r, quick_text, parsed,
                            gpg_key, gpg_sign, gpg_attach)
@@ -67,13 +68,13 @@ def _quick_send(ctx, acc, client, r, quick_text, parsed,
     quoted = "\n".join(f"> {line}" for line in (parsed.text_body or "").splitlines())
     body += f"\n\n{format_date_full(parsed.date)}, {parsed.from_addr}:\n{quoted}"
 
-    writeln(f"Кому: {r['to']}")
-    writeln(f"Тема: {r['subject']}")
+    writeln(_("To: {value}").format(value=r['to']))
+    writeln(_("Subject: {value}").format(value=r['subject']))
     if gpg_sign:
-        writeln(f"Подпись: {green('GPG')}")
-    writeln("Текст:")
+        writeln(_("Signature: {value}").format(value=green('GPG')))
+    writeln(_("Text:"))
     writeln(body)
-    if not confirm("Отправить? (y/n)"):
+    if not confirm(_("Send? (y/n)")):
         return ScreenResult.none()
 
     to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
@@ -103,7 +104,7 @@ def _interactive_compose(ctx, acc, client, r, gpg_key, gpg_sign,
     if result.get("draft"):
         imap = ctx.get_client(acc.get("id", 0))
         err = save_draft(acc, imap, result)
-        writeln("Сохранено в черновики." if not err else red(err))
+        writeln(_("Saved to drafts.") if not err else red(err))
         return ScreenResult.none()
 
     imap = ctx.get_client(acc.get("id", 0))

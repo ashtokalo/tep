@@ -1,6 +1,7 @@
 """Shared logic for mark-* commands."""
 
 from tep.display import writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -30,11 +31,11 @@ def mark_messages(ctx, args, *, field, value, verb, action, **action_kwargs):
     for aid, items in by_account.items():
         client = ctx.get_client(aid)
         if not client:
-            writeln(red(f"Нет подключения к аккаунту {aid}"))
+            writeln(red(_("No connection to account {id}").format(id=aid)))
             continue
         total += action_fn(client, items, **action_kwargs)
 
-    writeln(f"Помечено как {verb}: {total}")
+    writeln(_("Marked as {verb}: {count}").format(verb=verb, count=total))
 
     if hasattr(ctx.screen, "on_messages_marked"):
         uid_set = {(r.account_id, r.folder_raw, r.uid) for r in refs}

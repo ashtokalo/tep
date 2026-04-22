@@ -1,6 +1,7 @@
-"""Path resolution — accounts, folders, messages by name/index/UID."""
+"""Path resolution -- accounts, folders, messages by name/index/UID."""
 
 from tep.config import Config
+from tep.i18n import _
 from tep.imap_client import ImapClient
 
 
@@ -52,13 +53,13 @@ def resolve_folder_path(config: Config, connections: dict, path: str,
     On error returns (None, error_message, None).
 
     Examples (current = account_id=A, folder='Inbox'):
-      '/1/Архив'         → (acc1_id, 'Архив_raw', 'Архив')
-      '../Архив'         → (A, 'Архив_raw', 'Архив')         # up to account, then Архив
-      '../../1/Spam'     → (acc1_id, 'Spam_raw', 'Spam')      # up to root, then /1/Spam
+      '/1/Archive'       -> (acc1_id, 'Archive_raw', 'Archive')
+      '../Archive'       -> (A, 'Archive_raw', 'Archive')      # up to account, then Archive
+      '../../1/Spam'     -> (acc1_id, 'Spam_raw', 'Spam')      # up to root, then /1/Spam
     """
     path = path.strip()
     if not path:
-        return None, "Пустой путь", None
+        return None, _("Empty path"), None
 
     if path.startswith("/"):
         rest = path.lstrip("/")
@@ -81,23 +82,23 @@ def resolve_folder_path(config: Config, connections: dict, path: str,
         cur_parts.extend(p for p in rel_parts[i:] if p)
         parts = cur_parts
     else:
-        return None, f"Путь должен начинаться с / или ..: {path}", None
+        return None, _("Path must start with / or ..: {path}").format(path=path), None
 
     if len(parts) < 2:
-        return None, f"Не указана папка: {path}", None
+        return None, _("Folder not specified: {path}").format(path=path), None
 
     account_id = resolve_account(config, parts[0])
     if account_id is None:
-        return None, f"Аккаунт не найден: {parts[0]}", None
+        return None, _("Account not found: {name}").format(name=parts[0]), None
 
     client = connections.get(account_id)
     if not client:
-        return None, "Нет подключения к аккаунту", None
+        return None, _("No connection to account"), None
 
     folder_query = "/".join(parts[1:])
     folder_raw = resolve_folder(client, folder_query)
     if folder_raw is None:
-        return None, f"Папка не найдена: {folder_query}", None
+        return None, _("Folder not found: {name}").format(name=folder_query), None
 
     # Get display name
     folder_display = folder_query

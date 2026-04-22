@@ -3,6 +3,7 @@
 import logging
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import (
     format_folder_row,
     paginate,
@@ -128,7 +129,7 @@ class FoldersScreen(Screen):
             rows.append(format_folder_row(folder.name, folder.unseen))
 
         if not rows:
-            writeln("(нет папок)")
+            writeln(_("(no folders)"))
         else:
             render_list_items(rows)
 
@@ -149,4 +150,4 @@ class FoldersScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  s-поиск  g-regex  h-помощь"
+        return _("q:back j/k:scroll s:search g:regex h:help")

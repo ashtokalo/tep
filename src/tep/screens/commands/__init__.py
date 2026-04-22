@@ -95,6 +95,7 @@ _COMMANDS = {
     "verify": "tep.screens.commands.verify",
     "mkdir": "tep.screens.commands.mkdir",
     "cd": "tep.screens.commands.cd",
+    "help": "tep.screens.commands.help",
 }
 
 

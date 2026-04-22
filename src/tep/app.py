@@ -5,6 +5,7 @@ import sys
 
 from tep.commands import CommandRegistry, translate_layout
 from tep.config import Config
+from tep.i18n import _, load_text
 from tep.display import (
     PAGE_SIZE,
     paginate,
@@ -38,51 +39,8 @@ from tep.utils import clear_screen, dim, red, yellow
 
 logger = logging.getLogger(__name__)
 
-HELP_TEXT = """
-Навигация (мгновенные клавиши):
-  0-9         Выбор элемента списка
-  j/↓/Space   Следующая страница / прокрутка вниз
-  k/↑         Предыдущая страница / прокрутка вверх
-  PgDn        +10 страниц
-  PgUp        -10 страниц
-  b/Home      Первая страница (begin)
-  e/End       Последняя страница (end)
-  →/n         Следующее письмо
-  ←/p         Предыдущее письмо
-  q/Escape    Назад / выход
-  t           Главный экран (top)
-  h           Эта справка
-
-Действия (переход в режим команды с предзаполнением):
-  d           delete — удалить (в списке: delete 1 3 5)
-  r           reply — ответить
-  a           reply-all — ответить всем
-  f           forward — переслать
-  x           export — сохранить (путь предзаполнен)
-  c           compose — написать новое письмо
-  m           move — переместить (в reader: сразу выбор папки)
-  u           mark-unread — пометить непрочитанным (в reader: сразу, в списке: предзаполнение)
-  i           mark-important — пометить важным (в reader: сразу, в списке: предзаполнение)
-  s           search — серверный IMAP-поиск по тексту (быстро)
-  g           grep — клиентский поиск по regex (отправитель, тема)
-
-Режим команд (Enter → : → текст → Enter):
-  reply-all / всем          Ответить всем
-  move 1 3 5                Переместить несколько писем в папку
-  copy 1 3 /1/Архив         Скопировать письма (как move, но без удаления исходных)
-  mark-read 1 3 5           Пометить письма как прочитанные
-  mark-unread 1 3 5         Пометить письма как непрочитанные
-  mark-important 1 3        Пометить письма как важные (\\Flagged)
-  mark-not-important 1 3    Снять отметку важного
-  delete 1 3 5              Удалить несколько писем
-  search текст              Серверный IMAP-поиск (быстро, по полному тексту письма)
-  grep текст                Клиентский regex-поиск по отправителю и теме
-  cd /1/Входящие            Перейти в папку (абсолютный путь начинается с /)
-  cd ..  /  cd ../spam      Подняться на уровень / на уровень + перейти в spam
-  cd /                      Главный экран (список аккаунтов)
-  cd /0                     Новые письма со всех аккаунтов
-  (Esc — отмена, ←→ курсор, Ctrl+←→ по словам, ↑↓ история)
-""".strip()
+def _get_help_text() -> str:
+    return load_text("help")
 
 
 class App:
@@ -123,7 +81,7 @@ class App:
             if aid in self.connections:
                 continue
             if not acc.get("password"):
-                self.connection_errors[aid] = "пароль не указан"
+                self.connection_errors[aid] = _("password not set")
                 continue
             key = ("connect", aid)
             self.bg.submit(key, self._connect_one, acc)
@@ -166,7 +124,7 @@ class App:
         client = result["client"]
         err = result["error"]
         if err or not client:
-            self.connection_errors[aid] = err or "неизвестная ошибка"
+            self.connection_errors[aid] = err or _("unknown error")
             logger.error("Failed to connect to %s: %s", result["name"], err)
         else:
             self.connections[aid] = client
@@ -221,7 +179,7 @@ class App:
             inbox_raw = None
             for f in folders:
                 if f.raw_name.upper() == "INBOX" or f.name.upper() in (
-                        "INBOX", "ВХОДЯЩИЕ"):
+                        "INBOX", _("INBOX").upper()):
                     inbox_raw = f.raw_name
                     break
             if inbox_raw:
@@ -370,7 +328,7 @@ class App:
                 if acc:
                     names.append(acc.get("name", "?"))
         if names:
-            writeln(yellow(f"Новая почта: {', '.join(names)}"))
+            writeln(yellow(_("New mail: {names}").format(names=", ".join(names))))
 
     def _invalidate_messages(self, account_id: int | None = None):
         """Invalidate message list caches in the stack (after delete/move/new mail)."""
@@ -436,7 +394,7 @@ class App:
 
         resolved = self.commands.resolve_text(cmd_name)
         if not resolved:
-            writeln(yellow(f"Неизвестная команда: {cmd_name}"))
+            writeln(yellow(_("Unknown command: {cmd}").format(cmd=cmd_name)))
             return
 
         # Navigation commands
@@ -449,22 +407,18 @@ class App:
         if resolved == "top":
             self._go_to_menu()
             return
-        if resolved == "help":
-            clear_screen()
-            writeln(HELP_TEXT)
-            writeln("")
-            writeln(dim("(нажмите любую клавишу)"))
-            read_key()
-            return
-
         # Pass to screen (unified command system handles everything)
         result = screen.handle_command(cmd)
 
-        # Check for cd navigation data
+        # Check for special data in result
         if result and isinstance(getattr(result, "data", None), dict):
             cd_path = result.data.get("cd")
             if cd_path:
                 self._handle_cd(cd_path)
+                return
+            help_text = result.data.get("help_text")
+            if help_text:
+                self._show_help(help_text)
                 return
 
         self._handle_result(result)
@@ -509,6 +463,30 @@ class App:
             self._push(result.screen)
         elif result.action == Action.EXIT:
             self._exit_requested = True
+
+    def _show_help(self, text: str = ""):
+        """Show help text in full screen. Single implementation for h key and :help."""
+        import os, time
+        from tep.input import _has_byte
+        if not text:
+            text = _get_help_text()
+        self.bg.drain_notify()
+        clear_screen()
+        from tep.utils import render_markdown
+        rendered = render_markdown(text or _("No help available."))
+        for line in rendered.splitlines():
+            writeln(line)
+        writeln("")
+        writeln(dim(_("(press any key)")))
+        # Drain autorepeat and bg pipe
+        time.sleep(0.2)
+        while _has_byte(0):
+            os.read(0, 64)
+        self.bg.drain_notify()
+        # Wait for a fresh keypress
+        while not _has_byte(2.0):
+            self.bg.drain_notify()
+        os.read(0, 16)
 
     def _handle_navigation(self, key: str, screen: Screen) -> bool:
         """Handle navigation keys. Returns True if handled."""
@@ -625,13 +603,9 @@ class App:
             self._go_to_menu()
             return True
 
-        # Help
+        # Help — handled directly in main loop via _show_help()
         if cmd == "help":
-            clear_screen()
-            writeln(HELP_TEXT)
-            writeln("")
-            writeln(dim("(нажмите любую клавишу)"))
-            read_key()
+            self._show_help()
             return True
 
         return False
@@ -648,7 +622,7 @@ class App:
         if account_id is None and self.config.accounts:
             account_id = self.config.accounts[0].get("id")
         if account_id is None:
-            writeln(red("Нет настроенных аккаунтов"))
+            writeln(red(_("No configured accounts")))
             return
 
         acc = self.config.get_account(account_id)
@@ -672,7 +646,7 @@ class App:
             if err:
                 writeln(red(err))
             else:
-                writeln("Сохранено в черновики.")
+                writeln(_("Saved to drafts."))
             return
 
         imap = self.connections.get(account_id)
@@ -835,13 +809,14 @@ class App:
                             self._render_current()
                         continue
 
-                    # Check bg results first (connection may have completed)
-                    if self._handle_bg_results():
-                        self._render_current()
+                    # Process bg results
+                    self._handle_bg_results()
 
                     # Check if it was just a bg wake-up, not a real keypress
                     from tep.input import _has_byte
                     if not _has_byte(0):
+                        # No keypress — just re-render if bg changed something
+                        self._render_current()
                         continue
 
                     key = read_key()
@@ -853,10 +828,15 @@ class App:
                     if self._new_mail_accounts:
                         self._handle_new_mail_notification()
 
+                    # Help — must be before prefill check
+                    if self.commands.resolve_instant(key) == "help":
+                        self._show_help()
+                        self._render_current()
+                        continue
+
                     # Action keys that prefill command line
                     prefill = self._get_command_prefill(key, screen)
                     if prefill is self._IMMEDIATE:
-                        # Screen handles it directly (e.g. move in reader)
                         cmd_name = self.commands.resolve_instant(key)
                         result = screen.handle_command(cmd_name)
                         self._handle_result(result)
@@ -887,7 +867,7 @@ class App:
                     break
                 except Exception as e:
                     logger.error("Error in main loop: %s", e, exc_info=True)
-                    writeln(red(f"Ошибка: {e}"))
+                    writeln(red(_("Error: {e}").format(e=e)))
                     self._render_current()
 
         self._disconnect_all()

@@ -1,6 +1,7 @@
 """Contacts screen."""
 
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import dim
 
@@ -15,7 +16,7 @@ class ContactsScreen(Screen):
         self._contacts: list[tuple[str, str]] = []
 
     def get_breadcrumb(self):
-        return ["настройки", "контакты"]
+        return [_("settings"), _("contacts")]
 
     def _load(self):
         if self.cache:
@@ -28,7 +29,7 @@ class ContactsScreen(Screen):
         from tep.display import PAGE_SIZE, paginate
         page_items, self.total_pages = paginate(self._contacts, self.page)
         if not self._contacts:
-            writeln(dim("(нет контактов)"))
+            writeln(dim(_("(no contacts)")))
             render_hint(self.get_hint())
             return
         rows = []
@@ -39,7 +40,7 @@ class ContactsScreen(Screen):
                 rows.append(email)
         render_list_items(rows)
         if self.total_pages > 1:
-            writeln(dim(f"  стр. {self.page + 1}/{self.total_pages}"))
+            writeln(dim(_("  page {current}/{total}").format(current=self.page + 1, total=self.total_pages)))
         render_hint(self.get_hint())
 
     def handle_key(self, key):
@@ -48,7 +49,7 @@ class ContactsScreen(Screen):
     def handle_command(self, command: str) -> ScreenResult:
         parts = command.strip().split()
         cmd = parts[0].lower() if parts else ""
-        if cmd in ("delete", "del", "удалить"):
+        if cmd in ("delete", "del", _("delete")):
             return self._delete(parts[1:])
         return ScreenResult.none()
 
@@ -88,8 +89,8 @@ class ContactsScreen(Screen):
             self.cache._conn.commit()
         except Exception:
             pass
-        writeln(f"Удалено: {len(to_delete)}")
+        writeln(_("Deleted: {count}").format(count=len(to_delete)))
         return ScreenResult.none()
 
     def get_hint(self):
-        return "q-назад  j/k-листать  d-удалить  h-помощь"
+        return _("q:back j/k:scroll d:del h:help")

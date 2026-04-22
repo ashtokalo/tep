@@ -65,10 +65,43 @@ All notable changes to tep are documented in this file.
 - `tep mv` now supports folder rename: `tep mv /1/Old /1/New`. Also
   supports cross-account message move via fetch+APPEND+delete.
 
+### Internationalization (i18n)
+- **`src/tep/i18n.py`**: `_()` translation function, `load_text()` for
+  .md files, `list_languages()`, `list_help_topics()`.
+- **Base language is English** — all string keys in code are English.
+  Russian translations in `locale/ru/strings.json` (477 keys).
+- **Locale directory restructured**: `locale/{lang}/` subdirectories —
+  `strings.json`, `help.md`, `usage.md`, `help_{command}.md`.
+- **Language selection** in Settings — auto-detect from `$LANG` or
+  explicit choice saved to `config.language`.
+- **`--no-locale`** global CLI flag — forces English for both
+  interactive and CLI modes.
+- **No Russian text remains in source code** (except keyboard layout
+  data in `commands.py` and two docstrings).
+
+### Help system
+- **`help` command** unified: `h` key, `:help`, `:help delete`,
+  `:help topics` — all go through single `_show_help()` in app.py
+  and `commands/help.py`.
+- **Per-command help**: 15 help topic files in `locale/en/` and
+  `locale/ru/` — `help_delete.md`, `help_move.md`, etc.
+- **`tep help [topic]`** CLI command: `tep help` (general),
+  `tep help delete` (per-command), `tep help topics` (list).
+- **`tep version`** command (alias for `--version`).
+- **Markdown rendering** in help output: `# headings` (bold+cyan),
+  `**bold**`, `*italic*`, `` `code` `` (cyan), `---` (horizontal rule).
+  Applied in both TUI and CLI help. Respects `NO_COLOR`.
+
+### Tests
+- 140 new tests (total: 283): `test_command_path.py` (14),
+  `test_resolve_indices.py` (11), `test_cache_extended.py` (27),
+  `test_gpg.py` (16), `test_mime_pgp.py` (13), `test_discover.py` (17),
+  `test_bg_fetch.py` (7), `test_vcard.py` (14).
+
 ### CLI fixes
 - `tep ls /` now works as `tep ls` (was returning empty).
-- `tep ls` JSON output now includes `/0` (Новые письма) pseudo-account
-  with aggregated unseen count (was missing from JSON, present in text).
+- `tep ls` JSON output now includes `/0` pseudo-account with aggregated
+  unseen count (was missing from JSON, present in text).
 
 ## [0.2.7] - 2026-04-19
 

@@ -9,6 +9,7 @@ Usage: export                          — current message, default path (reader
 
 import os
 from tep.display import writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -49,7 +50,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     try:
         os.makedirs(save_dir, exist_ok=True)
     except Exception as e:
-        writeln(red(f"Ошибка создания каталога: {e}"))
+        writeln(red(_("Error creating directory: {error}").format(error=e)))
         return ScreenResult.none()
 
     from tep.screens.actions import batch_export
@@ -62,12 +63,12 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     for aid, items in by_account.items():
         client = ctx.get_client(aid)
         if not client:
-            writeln(red("Нет подключения к аккаунту"))
+            writeln(red(_("No connection to account")))
             continue
         total += batch_export(client, items, save_dir)
 
     if total > 1:
-        writeln(f"Всего сохранено: {total}")
+        writeln(_("Total saved: {count}").format(count=total))
     return ScreenResult.none()
 
 
@@ -75,12 +76,12 @@ def _export_to_file(ctx, ref, dest: str) -> ScreenResult:
     """Export single message to a specific file path."""
     client = ctx.get_client(ref.account_id)
     if not client:
-        writeln(red("Нет подключения"))
+        writeln(red(_("No connection")))
         return ScreenResult.none()
 
     msg = client.fetch_message(ref.folder_raw, ref.uid)
     if not msg:
-        writeln(red(f"Не удалось загрузить письмо #{ref.uid}"))
+        writeln(red(_("Failed to load message #{uid}").format(uid=ref.uid)))
         return ScreenResult.none()
 
     path = os.path.expanduser(dest)
@@ -88,8 +89,8 @@ def _export_to_file(ctx, ref, dest: str) -> ScreenResult:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "wb") as f:
             f.write(msg.as_bytes())
-        writeln(f"Сохранено: {path}")
+        writeln(_("Saved: {path}").format(path=path))
     except Exception as e:
-        writeln(red(f"Ошибка: {e}"))
+        writeln(red(_("Error: {error}").format(error=e)))
 
     return ScreenResult.none()

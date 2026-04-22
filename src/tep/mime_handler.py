@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from email.message import Message
 
+from tep.i18n import _
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,11 +123,11 @@ def _decrypt_pgp_message(msg: Message, parsed: ParsedMessage) -> Message | None:
         if info.get("signed"):
             parsed.pgp_signed = True
             if info["valid"]:
-                parsed.signature_status = "подтверждена"
+                parsed.signature_status = _("verified")
                 if info.get("uid"):
                     parsed.signature_info = info["uid"]
             else:
-                parsed.signature_status = "недействительна"
+                parsed.signature_status = _("invalid")
 
         import email
         return email.message_from_bytes(plain)
@@ -184,11 +186,11 @@ def _handle_inline_pgp(text: str, parsed: ParsedMessage) -> str:
                 if info.get("signed"):
                     parsed.pgp_signed = True
                     if info["valid"]:
-                        parsed.signature_status = "подтверждена"
+                        parsed.signature_status = _("verified")
                         if info.get("uid"):
                             parsed.signature_info = info["uid"]
                     else:
-                        parsed.signature_status = "недействительна"
+                        parsed.signature_status = _("invalid")
         except Exception:
             pass
 
@@ -223,7 +225,7 @@ def parse_message(msg: Message) -> ParsedMessage:
     parsed.to_addr = _decode_header(msg.get("To", ""))
     parsed.cc_addr = _decode_header(msg.get("Cc", ""))
     parsed.date = msg.get("Date", "")
-    parsed.subject = _decode_header(msg.get("Subject", "(без темы)"))
+    parsed.subject = _decode_header(msg.get("Subject", _("(no subject)")))
 
     # Handle PGP/MIME before normal parsing
     msg = _handle_pgp(msg, parsed)
@@ -599,4 +601,4 @@ def save_attachment(attachment: Attachment, path: str) -> str | None:
             f.write(attachment.data)
         return None
     except Exception as e:
-        return f"Ошибка сохранения: {e}"
+        return _("Save error: {e}").format(e=e)

@@ -3,6 +3,7 @@
 import os
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import render_hint, render_list_items, writeln
 from tep.input import read_input_cooked
 from tep.mime_handler import Attachment, can_view, convert_for_viewing, save_attachment
@@ -30,22 +31,22 @@ class AttachmentScreen(Screen):
                 "application/pdf": "pdftotext",
                 "application/json": "json",
                 "text/xml": "xml",
-                "text/csv": "текст",
-                "text/plain": "текст",
+                "text/csv": _("text"),
+                "text/plain": _("text"),
                 "text/markdown": "markdown",
             }
             if ct.startswith("image/"):
                 tool = "ascii-art"
             else:
-                tool = tools.get(ct, "текст")
-            self._actions.append((f"Просмотреть ({tool})", "view"))
+                tool = tools.get(ct, _("text"))
+            self._actions.append((_("View ({tool})").format(tool=tool), "view"))
         # GPG key import
         ct = self.attachment.content_type.lower()
         fn = self.attachment.filename.lower()
         if ct == "application/pgp-keys" or fn.endswith(".asc") and ct in (
                 "application/pgp-keys", "application/octet-stream"):
-            self._actions.append(("Импортировать GPG-ключ", "import_key"))
-        self._actions.append(("Сохранить в файл", "save"))
+            self._actions.append((_("Import GPG key"), "import_key"))
+        self._actions.append((_("Save to file"), "save"))
 
     def get_breadcrumb(self) -> list[str]:
         return self._crumbs + [self.attachment.filename]
@@ -78,7 +79,7 @@ class AttachmentScreen(Screen):
             return ScreenResult.push(TextViewScreen(
                 self.attachment.filename, text, self._crumbs,
             ))
-        writeln(red("Не удалось преобразовать для просмотра"))
+        writeln(red(_("Failed to convert for viewing")))
         return ScreenResult.none()
 
     def _import_gpg_key(self) -> ScreenResult:
@@ -87,18 +88,18 @@ class AttachmentScreen(Screen):
             gpg_available, inspect_key_file, has_public_key, import_key,
         )
         if not gpg_available():
-            writeln(red("GPG не установлен."))
-            confirm("Нажмите Enter")
+            writeln(red(_("GPG is not installed.")))
+            confirm(_("Press Enter"))
             return ScreenResult.none()
 
         data = self.attachment.data
         keys = inspect_key_file(data)
         if not keys:
-            writeln(red("Не удалось распознать ключ в файле."))
-            confirm("Нажмите Enter")
+            writeln(red(_("Failed to recognize key in file.")))
+            confirm(_("Press Enter"))
             return ScreenResult.none()
 
-        writeln("Ключи в файле:")
+        writeln(_("Keys in file:"))
         all_exist = True
         for k in keys:
             email = ""
@@ -107,33 +108,33 @@ class AttachmentScreen(Screen):
                 email = uid.split("<")[1].rstrip(">").strip()
             exists = has_public_key(email) if email else False
             if exists:
-                status = green("уже есть")
+                status = green(_("already exists"))
             else:
-                status = yellow("новый")
+                status = yellow(_("new"))
                 all_exist = False
             writeln(f"  {k['keyid'][-8:]} {uid} [{status}]")
 
         if all_exist:
-            writeln(green("Все ключи уже импортированы."))
-            confirm("Нажмите Enter")
+            writeln(green(_("All keys already imported.")))
+            confirm(_("Press Enter"))
             return ScreenResult.none()
 
-        if not confirm("Импортировать? (y/n)"):
+        if not confirm(_("Import? (y/n)")):
             return ScreenResult.none()
 
         ok, msg = import_key(data)
         if ok:
-            writeln(green("Ключ импортирован."))
+            writeln(green(_("Key imported.")))
         else:
-            writeln(red(f"Ошибка импорта: {msg[:200]}"))
-        confirm("Нажмите Enter")
+            writeln(red(_("Import error: {error}").format(error=msg[:200])))
+        confirm(_("Press Enter"))
         return ScreenResult.none()
 
     def _save(self) -> ScreenResult:
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{self.attachment.filename}"
         )
-        path = read_input_cooked(f"Сохранить в [{default_path}]: ")
+        path = read_input_cooked(_("Save to [{path}]: ").format(path=default_path))
         if path is None:
             return ScreenResult.none()
         if not path:
@@ -142,8 +143,8 @@ class AttachmentScreen(Screen):
         expanded = os.path.expanduser(path)
         if os.path.exists(expanded):
             from tep.input import confirm
-            if not confirm("Файл существует. Перезаписать? (y/n)"):
-                writeln("Отменено.")
+            if not confirm(_("File exists. Overwrite? (y/n)")):
+                writeln(_("Cancelled."))
                 return ScreenResult.none()
 
         os.makedirs(os.path.dirname(expanded) or ".", exist_ok=True)
@@ -151,9 +152,9 @@ class AttachmentScreen(Screen):
         if err:
             writeln(red(err))
         else:
-            writeln(f"Сохранено в {path}")
+            writeln(_("Saved to {path}").format(path=path))
 
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  h-помощь"
+        return _("q:back h:help")

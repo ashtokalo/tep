@@ -5,6 +5,7 @@ Usage: compose              — blank new message
 """
 
 from tep.display import render_status, writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -23,7 +24,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     if not acc and ctx.config.accounts:
         acc = ctx.config.accounts[0]
     if not acc:
-        writeln(red("Нет настроенных аккаунтов"))
+        writeln(red(_("No configured accounts")))
         return ScreenResult.none()
 
     return _compose_blank(ctx, acc)
@@ -49,7 +50,7 @@ def _compose_blank(ctx, acc) -> ScreenResult:
 
     if result.get("draft"):
         err = save_draft(acc, imap, result)
-        writeln("Сохранено в черновики." if not err else red(err))
+        writeln(_("Saved to drafts.") if not err else red(err))
         return ScreenResult.none()
 
     err = send_from_result(acc, imap, result)
@@ -60,17 +61,17 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
     """Open compose with fields from a draft message."""
     client = ctx.get_client(ref.account_id)
     if not client:
-        writeln(red("Нет подключения"))
+        writeln(red(_("No connection")))
         return ScreenResult.none()
 
     acc = ctx.config.get_account(ref.account_id)
     if not acc:
         return ScreenResult.none()
 
-    render_status("Загрузка черновика...")
+    render_status(_("Loading draft..."))
     msg = client.fetch_message(ref.folder_raw, ref.uid)
     if not msg:
-        writeln(red("Не удалось загрузить письмо"))
+        writeln(red(_("Failed to load message")))
         return ScreenResult.none()
 
     from tep.mime_handler import parse_message
@@ -120,7 +121,7 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
         else:
             client.delete_message(ref.folder_raw, ref.uid)
             ctx.screen.modified = True
-            writeln("Сохранено в черновики (старый черновик удалён).")
+            writeln(_("Saved to drafts (old draft deleted)."))
         return ScreenResult.none()
 
     from tep.screens._helpers import send_from_result, handle_send_result
@@ -130,5 +131,5 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
         client.delete_message(ref.folder_raw, ref.uid)
         ctx.screen.modified = True
 
-    return handle_send_result(err, "Отправлено! (черновик удалён)",
+    return handle_send_result(err, _("Sent! (draft deleted)"),
                               on_success=_on_sent)

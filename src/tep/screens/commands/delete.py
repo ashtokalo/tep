@@ -6,6 +6,7 @@ In screens with indices: delete 0 3 (resolved to paths by dispatcher)
 """
 
 from tep.display import writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -30,9 +31,9 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
 
     # Confirm
     if len(refs) == 1:
-        msg = f'Удалить #{refs[0].uid}? (y/n)'
+        msg = _('Delete #{uid}? (y/n)').format(uid=refs[0].uid)
     else:
-        msg = f"Удалить {len(refs)} писем? (y/n)"
+        msg = _("Delete {count} messages? (y/n)").format(count=len(refs))
     if not confirm(msg):
         return ScreenResult.none()
 
@@ -48,15 +49,15 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     for aid, items in by_account.items():
         client = ctx.get_client(aid)
         if not client:
-            writeln(red(f"Нет подключения к аккаунту {aid}"))
+            writeln(red(_("No connection to account {id}").format(id=aid)))
             total_errors += len(items)
             continue
         d, e = batch_delete(client, items)
         total_deleted += d
         total_errors += e
 
-    writeln(f"Удалено: {total_deleted}" +
-            (f", ошибок: {total_errors}" if total_errors else ""))
+    writeln(_("Deleted: {count}").format(count=total_deleted) +
+            (_(", errors: {count}").format(count=total_errors) if total_errors else ""))
 
     # Notify screen to update its state
     screen = ctx.screen
@@ -80,15 +81,15 @@ def _delete_folders(ctx, folder_paths: list[str]) -> ScreenResult:
     for path in folder_paths:
         parts = path.lstrip("/").split("/", 1)
         if len(parts) < 2:
-            writeln(red(f"Неверный путь: {path}"))
+            writeln(red(_("Invalid path: {path}").format(path=path)))
             continue
         try:
             acc_idx = int(parts[0])
         except ValueError:
-            writeln(red(f"Неверный аккаунт: {parts[0]}"))
+            writeln(red(_("Invalid account: {value}").format(value=parts[0])))
             continue
         if acc_idx < 1 or acc_idx > len(ctx.config.accounts):
-            writeln(red(f"Аккаунт не найден: {acc_idx}"))
+            writeln(red(_("Account not found: {id}").format(id=acc_idx)))
             continue
 
         account_id = ctx.config.accounts[acc_idx - 1].get("id", 0)
@@ -96,25 +97,25 @@ def _delete_folders(ctx, folder_paths: list[str]) -> ScreenResult:
 
         client = ctx.get_client(account_id)
         if not client:
-            writeln(red("Нет подключения"))
+            writeln(red(_("No connection")))
             continue
 
         # Resolve folder name to raw name
         from tep.services.resolve import resolve_folder
         raw = resolve_folder(client, folder_name)
         if not raw:
-            writeln(red(f"Папка не найдена: {folder_name}"))
+            writeln(red(_("Folder not found: {name}").format(name=folder_name)))
             continue
 
-        if not confirm(f'Удалить папку «{folder_name}»? (y/n)'):
+        if not confirm(_('Delete folder "{name}"? (y/n)').format(name=folder_name)):
             continue
 
         err = client.delete_folder(raw)
         if err:
             writeln(red(err))
-            confirm("Нажмите Enter")
+            confirm(_("Press Enter"))
         else:
-            writeln(green(f"Папка «{folder_name}» удалена."))
+            writeln(green(_('Folder "{name}" deleted.').format(name=folder_name)))
             ctx.invalidate_folders(account_id)
 
     return ScreenResult.none()

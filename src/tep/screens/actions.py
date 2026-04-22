@@ -10,6 +10,7 @@ single-folder (MessagesScreen) and multi-folder (SearchResultsScreen) cases.
 import os
 import logging
 from tep.display import writeln
+from tep.i18n import _
 from tep.utils import red
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ def batch_export(client, items: list[tuple[str, str, str]],
     for folder, uid, subject in items:
         msg = client.fetch_message(folder, uid)
         if not msg:
-            writeln(red(f"#{uid}: не удалось загрузить"))
+            writeln(red(_("#{uid}: failed to load").format(uid=uid)))
             continue
         if not subject:
             subject = msg.get("Subject", "") or ""
@@ -80,7 +81,7 @@ def batch_export(client, items: list[tuple[str, str, str]],
         try:
             with open(path, "wb") as f:
                 f.write(msg.as_bytes())
-            writeln(f"Сохранено: {path}")
+            writeln(_("Saved: {path}").format(path=path))
             saved += 1
         except Exception as e:
             writeln(red(f"#{uid}: {e}"))

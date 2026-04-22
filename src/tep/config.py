@@ -10,27 +10,65 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_ALIASES = {
-    "delete": ["del", "удалить"],
-    "reply": ["ответить"],
-    "reply-all": ["всем"],
-    "forward": ["переслать"],
-    "export": ["сохранить"],
-    "move": ["mv", "переместить"],
-    "copy": ["cp", "копировать", "скопировать"],
-    "mark-read": ["mr", "прочитано"],
-    "mark-unread": ["mur", "непрочитано"],
-    "mark-important": ["mi", "важное"],
-    "mark-not-important": ["mni", "неважное"],
-    "compose": ["написать", "new"],
-    "quit": ["exit", "выход"],
-    "help": ["помощь"],
-    "top": ["меню"],
-    "grep": ["поиск-regex"],
-    "search": ["найти", "find"],
-    "cd": ["перейти", "go"],
-    "verify": ["проверить"],
-    "mkdir": ["создать-папку"],
+    "delete": ["del"],
+    "reply": [],
+    "reply-all": [],
+    "forward": [],
+    "export": [],
+    "move": ["mv"],
+    "copy": ["cp"],
+    "mark-read": ["mr"],
+    "mark-unread": ["mur"],
+    "mark-important": ["mi"],
+    "mark-not-important": ["mni"],
+    "compose": ["new"],
+    "quit": ["exit"],
+    "help": [],
+    "top": [],
+    "grep": [],
+    "search": ["find"],
+    "cd": ["go"],
+    "verify": [],
+    "mkdir": [],
 }
+
+
+def _merge_locale_aliases(aliases: dict[str, list[str]]):
+    """Merge locale-specific aliases from i18n into the aliases dict."""
+    try:
+        from tep.i18n import _
+        locale_aliases = {
+            "delete": _("alias:delete"),
+            "reply": _("alias:reply"),
+            "reply-all": _("alias:reply-all"),
+            "forward": _("alias:forward"),
+            "export": _("alias:export"),
+            "move": _("alias:move"),
+            "copy": _("alias:copy"),
+            "mark-read": _("alias:mark-read"),
+            "mark-unread": _("alias:mark-unread"),
+            "mark-important": _("alias:mark-important"),
+            "mark-not-important": _("alias:mark-not-important"),
+            "compose": _("alias:compose"),
+            "quit": _("alias:quit"),
+            "help": _("alias:help"),
+            "top": _("alias:top"),
+            "grep": _("alias:grep"),
+            "search": _("alias:search"),
+            "cd": _("alias:cd"),
+            "verify": _("alias:verify"),
+            "mkdir": _("alias:mkdir"),
+        }
+        for cmd, translated in locale_aliases.items():
+            # If translation exists (not the key itself), add as aliases
+            if translated and not translated.startswith("alias:"):
+                extra = [a.strip() for a in translated.split(",") if a.strip()]
+                if cmd in aliases:
+                    for a in extra:
+                        if a not in aliases[cmd]:
+                            aliases[cmd].append(a)
+    except Exception:
+        pass
 
 # Domain -> (imap_server, smtp_server)
 KNOWN_PROVIDERS = {
@@ -109,8 +147,9 @@ class Config:
         self.editor: str | None = None
         self.downloads_dir: str = "~/Downloads"
         self.message_list_preview: bool = False  # extended mode: show body preview
+        self.language: str = ""  # empty = auto-detect from $LANG
         self.accounts: list[dict] = []
-        self.aliases: dict[str, list[str]] = dict(DEFAULT_ALIASES)
+        self.aliases: dict[str, list[str]] = {k: list(v) for k, v in DEFAULT_ALIASES.items()}
         self.salt: str = ""
         self._data: dict = {}
 
@@ -123,9 +162,11 @@ class Config:
         self.editor = self._data.get("editor")
         self.downloads_dir = self._data.get("downloads_dir", "~/Downloads")
         self.message_list_preview = self._data.get("message_list_preview", False)
+        self.language = self._data.get("language", "")
         self.accounts = self._data.get("accounts", [])
         stored_aliases = self._data.get("aliases", {})
-        self.aliases = dict(DEFAULT_ALIASES)
+        self.aliases = {k: list(v) for k, v in DEFAULT_ALIASES.items()}
+        _merge_locale_aliases(self.aliases)
         self.aliases.update(stored_aliases)
         # Salt for password encryption (machine-bound). Generated lazily.
         self.salt = self._data.get("salt", "")
@@ -205,6 +246,7 @@ class Config:
             "editor": self.editor,
             "downloads_dir": self.downloads_dir,
             "message_list_preview": self.message_list_preview,
+            "language": self.language,
             "accounts": serialized_accounts,
             "aliases": self.aliases,
         }

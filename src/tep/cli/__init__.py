@@ -3,22 +3,22 @@
 All paths are absolute and start with '/'.
 
 Usage:
-  tep ls                           — list accounts
-  tep ls /1                        — list folders of account 1
-  tep ls /1/Входящие               — list messages in Inbox
-  tep ls /0                        — new messages from all accounts
-  tep cat /1/Входящие/0            — show first message (by page index)
-  tep cat /1/#12345                — show message by IMAP UID
-  tep rm /1/#12345                 — delete message by UID
-  tep rm /1/#12345 /1/#12346       — delete multiple
-  tep export /1/#12345 out.eml     — save message as .eml
-  tep export /1/#12345/* ./dir     — save all attachments
-  tep export /1/#12345/*.pdf ./dir — save matching attachments
-  tep discover user@example.com    — auto-discover mail servers
-  tep contacts-export              — export contacts (json/vcard)
-  tep contacts-import file         — import contacts (json/vcard)
-  tep contacts-search "query"      — search contacts
-  tep contacts-clear               — clear contacts cache
+  tep ls                           -- list accounts
+  tep ls /1                        -- list folders of account 1
+  tep ls /1/Inbox                  -- list messages in Inbox
+  tep ls /0                        -- new messages from all accounts
+  tep cat /1/Inbox/0               -- show first message (by page index)
+  tep cat /1/#12345                -- show message by IMAP UID
+  tep rm /1/#12345                 -- delete message by UID
+  tep rm /1/#12345 /1/#12346       -- delete multiple
+  tep export /1/#12345 out.eml     -- save message as .eml
+  tep export /1/#12345/* ./dir     -- save all attachments
+  tep export /1/#12345/*.pdf ./dir -- save matching attachments
+  tep discover user@example.com    -- auto-discover mail servers
+  tep contacts-export              -- export contacts (json/vcard)
+  tep contacts-import file         -- import contacts (json/vcard)
+  tep contacts-search "query"      -- search contacts
+  tep contacts-clear               -- clear contacts cache
 
 Options:
   --page N         page number (default: 1)
@@ -29,6 +29,7 @@ Options:
 import sys
 
 from tep.config import Config
+from tep.i18n import _
 
 
 def run_cli(args: list[str], config: Config, fmt: str = "text"):
@@ -36,7 +37,7 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
     from tep.cli._helpers import error, connect_all
 
     if not args:
-        error("Использование: tep ls|cat|rm|mv|cp|export|search|grep [путь] [опции]")
+        error(_("Usage: tep ls|cat|rm|mv|cp|export|search|grep [path] [options]"))
         return 1
 
     cmd = args[0]
@@ -61,7 +62,7 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
             preview = True
             i += 1
         elif rest[i].startswith("--"):
-            error(f"Неизвестный параметр: {rest[i]}")
+            error(_("Unknown option: {opt}").format(opt=rest[i]))
             return 1
         else:
             positional.append(rest[i])
@@ -109,7 +110,7 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
             from tep.cli.mkdir import run
             return run(config, connections, positional, output)
         else:
-            error(f"Неизвестная команда: {cmd}")
+            error(_("Unknown command: {cmd}").format(cmd=cmd))
             return 1
     finally:
         for c in connections.values():

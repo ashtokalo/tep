@@ -2,6 +2,8 @@
 
 from enum import Enum, auto
 
+from tep.i18n import _
+
 
 class Action(Enum):
     """Screen action results."""
@@ -77,7 +79,7 @@ class Screen:
 
     def get_hint(self) -> str:
         """Return hint text for the bottom line."""
-        return "q-назад  j/k-листать  h-помощь"
+        return _("q:back j/k:scroll h:help")
 
     def resolve_index(self, idx: int) -> str | None:
         """Resolve on-screen index to a full message path (/account/folder/#uid).
@@ -109,4 +111,4 @@ class Screen:
 
     def get_loading_text(self) -> str:
         """Return loading indicator text, or empty if not loading."""
-        return "(загрузка...)" if self._bg_loading else ""
+        return _("(loading...)") if self._bg_loading else ""

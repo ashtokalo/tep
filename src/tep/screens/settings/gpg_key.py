@@ -2,6 +2,7 @@
 
 from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.input import confirm, read_input_cooked, read_password
 from tep.screens.base import Screen, ScreenResult
@@ -20,13 +21,13 @@ class GpgKeyScreen(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return ["настройки", "аккаунты",
-                self._acc.get("name", "?"), "безопасность", "GPG-ключ"]
+        return [_("settings"), _("accounts"),
+                self._acc.get("name", "?"), _("security"), _("GPG key")]
 
     def render(self):
         current_key = self._acc.get("gpg_key", "")
         key_display = _format_gpg_key(current_key)
-        writeln(f"Текущий ключ: {key_display}")
+        writeln(_("Current key: {key}").format(key=key_display))
         if current_key:
             from tep.services.gpg import get_fingerprint
             fp = get_fingerprint(current_key)
@@ -38,27 +39,27 @@ class GpgKeyScreen(Screen):
 
         from tep.services.gpg import gpg_available, list_secret_keys
         if not gpg_available():
-            writeln(red("GPG не установлен в системе."))
-            render_hint("q-назад")
+            writeln(red(_("GPG is not installed.")))
+            render_hint(_("q:back"))
             return
 
         keys = list_secret_keys()
         self._keys = keys
         current_key = self._acc.get("gpg_key", "")
         rows = [
-            yellow("Создать новый ключ"),
-            "Импорт ключа из файла",
-            "Ввести Key ID вручную",
+            yellow(_("Generate new key")),
+            _("Import key from file"),
+            _("Enter Key ID manually"),
         ]
         if current_key:
-            rows.append("Экспорт публичного ключа")
-            rows.append("Экспорт приватного и публичного ключа")
-            rows.append("Отправить на keyserver")
-            rows.append("Проверить на keyserver")
-            rows.append("Очистить")
+            rows.append(_("Export public key"))
+            rows.append(_("Export private and public key"))
+            rows.append(_("Send to keyserver"))
+            rows.append(_("Check on keyserver"))
+            rows.append(_("Clear"))
         self._keys_base = len(rows)
         for k in keys:
-            rows.append(f"Выбрать: {k['keyid'][-8:]} {k['uid']}")
+            rows.append(_("Select: {keyid} {uid}").format(keyid=k['keyid'][-8:], uid=k['uid']))
         render_list_items(rows)
         render_hint(self.get_hint())
 
@@ -88,14 +89,14 @@ class GpgKeyScreen(Screen):
             if idx == 7:
                 self._acc.pop("gpg_key", None)
                 self.config.save()
-                writeln("Ключ очищен.")
+                writeln(_("Key cleared."))
                 return ScreenResult.none()
         ki = idx - self._keys_base
         if 0 <= ki < len(self._keys):
             k = self._keys[ki]
             self._acc["gpg_key"] = k["keyid"]
             self.config.save()
-            writeln(f"Ключ установлен: {k['keyid'][-8:]} {k['uid']}")
+            writeln(_("Key set: {keyid} {uid}").format(keyid=k['keyid'][-8:], uid=k['uid']))
             return ScreenResult.none()
         return ScreenResult.none()
 
@@ -106,45 +107,47 @@ class GpgKeyScreen(Screen):
         from_name = self._acc.get("from_name", "")
         email = self._acc.get("email", "") or login
 
-        name = read_input_cooked("Имя для ключа: ",
+        name = read_input_cooked(_("Name for key: "),
                                  prefill=from_name)
         if name is None:
             return ScreenResult.none()
         name = name.strip()
         if not name:
-            writeln(red("Имя обязательно."))
+            writeln(red(_("Name is required.")))
             return ScreenResult.none()
 
-        key_email = read_input_cooked("Email для ключа: ", prefill=email)
+        key_email = read_input_cooked(_("Email for key: "), prefill=email)
         if key_email is None:
             return ScreenResult.none()
         key_email = key_email.strip()
         if not key_email:
-            writeln(red("Email обязателен."))
+            writeln(red(_("Email is required.")))
             return ScreenResult.none()
 
         # Check for existing keys with this email
         from tep.services.gpg import keys_for_email
         existing = keys_for_email(key_email)
         if existing:
-            writeln(yellow(f"Для {key_email} уже есть ключ: "
-                           f"{existing[0]['keyid'][-8:]} {existing[0]['uid']}"))
-            if not confirm("Создать ещё один? (y/n)"):
+            writeln(yellow(_("Key already exists for {email}: {keyid} {uid}").format(
+                email=key_email,
+                keyid=existing[0]['keyid'][-8:],
+                uid=existing[0]['uid'])))
+            if not confirm(_("Create another? (y/n)")):
                 return ScreenResult.none()
 
-        passphrase = read_password("Пароль для ключа (пусто = без пароля): ")
+        passphrase = read_password(_("Key passphrase (empty = no passphrase): "))
         if passphrase is None:
             return ScreenResult.none()
         if passphrase:
-            passphrase2 = read_password("Подтверждение пароля: ")
+            passphrase2 = read_password(_("Confirm passphrase: "))
             if passphrase2 is None:
                 return ScreenResult.none()
             if passphrase != passphrase2:
-                writeln(red("Пароли не совпадают."))
-                confirm("Нажмите Enter")
+                writeln(red(_("Passwords do not match.")))
+                confirm(_("Press Enter"))
                 return ScreenResult.none()
 
-        writeln("Генерация GPG-ключа...")
+        writeln(_("Generating GPG key..."))
         try:
             # gpg --batch --gen-key with parameters
             if passphrase:
@@ -168,7 +171,7 @@ class GpgKeyScreen(Screen):
             )
             if result.returncode != 0:
                 err = result.stderr.decode("utf-8", errors="replace")
-                writeln(red(f"Ошибка генерации: {err[:200]}"))
+                writeln(red(_("Generation error: {error}").format(error=err[:200])))
                 return ScreenResult.none()
 
             # Extract key ID from status output
@@ -189,50 +192,50 @@ class GpgKeyScreen(Screen):
             if key_id:
                 self._acc["gpg_key"] = key_id
                 self.config.save()
-                writeln(green(f"Ключ создан и установлен: {key_id[-8:]}"))
+                writeln(green(_("Key created and set: {keyid}").format(keyid=key_id[-8:])))
             else:
-                writeln(yellow("Ключ создан, но не удалось определить ID. Выберите его из списка."))
+                writeln(yellow(_("Key created but could not determine ID. Select it from the list.")))
         except subprocess.TimeoutExpired:
-            writeln(red("Таймаут генерации ключа."))
+            writeln(red(_("Key generation timed out.")))
         except Exception as e:
-            writeln(red(f"Ошибка: {e}"))
+            writeln(red(_("Error: {error}").format(error=e)))
         return ScreenResult.none()
 
     def _import_key(self) -> ScreenResult:
         import os
-        path = read_input_cooked("Путь к файлу ключа (.asc): ")
+        path = read_input_cooked(_("Path to key file (.asc): "))
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())
         if not os.path.isfile(path):
-            writeln(red(f"Файл не найден: {path}"))
+            writeln(red(_("File not found: {path}").format(path=path)))
             return ScreenResult.none()
         try:
             with open(path, "rb") as f:
                 data = f.read()
         except Exception as e:
-            writeln(red(f"Ошибка чтения: {e}"))
+            writeln(red(_("Read error: {error}").format(error=e)))
             return ScreenResult.none()
 
         # Preview what's in the file
         from tep.services.gpg import inspect_key_file, import_key
         preview = inspect_key_file(data)
         if preview:
-            writeln("Ключи в файле:")
+            writeln(_("Keys in file:"))
             for k in preview:
                 writeln(f"  {k['keyid'][-8:]} {k['uid']}")
         else:
-            writeln(yellow("Не удалось определить содержимое файла."))
-        if not confirm("Импортировать? (y/n)"):
+            writeln(yellow(_("Could not determine file contents.")))
+        if not confirm(_("Import? (y/n)")):
             return ScreenResult.none()
 
         ok, msg = import_key(data)
         if ok:
-            writeln(green("Ключ импортирован."))
+            writeln(green(_("Key imported.")))
             if msg:
                 writeln(dim(msg[:200]))
         else:
-            writeln(red(f"Ошибка импорта: {msg[:200]}"))
+            writeln(red(_("Import error: {error}").format(error=msg[:200])))
         return ScreenResult.none()
 
     def _export_public(self) -> ScreenResult:
@@ -242,21 +245,21 @@ class GpgKeyScreen(Screen):
             return ScreenResult.none()
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{key_id[-8:]}_public.asc")
-        path = read_input_cooked("Сохранить публичный ключ: ", prefill=default_path)
+        path = read_input_cooked(_("Save public key: "), prefill=default_path)
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())
         from tep.services.gpg import export_public_key
         data = export_public_key(key_id)
         if not data:
-            writeln(red("Не удалось экспортировать ключ."))
+            writeln(red(_("Failed to export key.")))
             return ScreenResult.none()
         try:
             with open(path, "wb") as f:
                 f.write(data)
-            writeln(green(f"Публичный ключ сохранён: {path}"))
+            writeln(green(_("Public key saved: {path}").format(path=path)))
         except Exception as e:
-            writeln(red(f"Ошибка записи: {e}"))
+            writeln(red(_("Write error: {error}").format(error=e)))
         return ScreenResult.none()
 
     def _export_secret(self) -> ScreenResult:
@@ -266,7 +269,7 @@ class GpgKeyScreen(Screen):
             return ScreenResult.none()
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{key_id[-8:]}_secret.asc")
-        path = read_input_cooked("Сохранить приватный+публичный ключ: ",
+        path = read_input_cooked(_("Save private+public key: "),
                                  prefill=default_path)
         if not path:
             return ScreenResult.none()
@@ -274,15 +277,15 @@ class GpgKeyScreen(Screen):
         from tep.services.gpg import export_secret_key
         data = export_secret_key(key_id)
         if not data:
-            writeln(red("Не удалось экспортировать ключ."))
+            writeln(red(_("Failed to export key.")))
             return ScreenResult.none()
         try:
             with open(path, "wb") as f:
                 f.write(data)
             os.chmod(path, 0o600)
-            writeln(green(f"Ключи сохранены: {path}"))
+            writeln(green(_("Keys saved: {path}").format(path=path)))
         except Exception as e:
-            writeln(red(f"Ошибка записи: {e}"))
+            writeln(red(_("Write error: {error}").format(error=e)))
         return ScreenResult.none()
 
     def _send_to_keyserver(self) -> ScreenResult:
@@ -292,16 +295,15 @@ class GpgKeyScreen(Screen):
         server = read_input_cooked("Keyserver: ", prefill="keys.openpgp.org")
         if not server:
             return ScreenResult.none()
-        writeln("Отправка ключа...")
+        writeln(_("Sending key..."))
         from tep.services.gpg import send_to_keyserver
         ok, msg = send_to_keyserver(key_id, server.strip())
         if ok:
-            writeln(green("Ключ отправлен на сервер."))
-            writeln(dim("Для keys.openpgp.org проверьте почту — "
-                        "нужно подтвердить email."))
+            writeln(green(_("Key sent to server.")))
+            writeln(dim(_("For keys.openpgp.org check your email to confirm.")))
         else:
-            writeln(red(f"Ошибка: {msg[:200]}"))
-        confirm("Нажмите Enter для продолжения")
+            writeln(red(_("Error: {error}").format(error=msg[:200])))
+        confirm(_("Press Enter to continue"))
         return ScreenResult.none()
 
     def _check_keyserver(self) -> ScreenResult:
@@ -311,16 +313,16 @@ class GpgKeyScreen(Screen):
         server = read_input_cooked("Keyserver: ", prefill="keys.openpgp.org")
         if not server:
             return ScreenResult.none()
-        writeln("Поиск ключа на сервере...")
+        writeln(_("Searching key on server..."))
         from tep.services.gpg import recv_from_keyserver
         found, msg = recv_from_keyserver(key_id, server.strip())
         if found:
-            writeln(green("Ключ найден на сервере."))
+            writeln(green(_("Key found on server.")))
         else:
-            writeln(yellow("Ключ не найден на сервере."))
+            writeln(yellow(_("Key not found on server.")))
         if msg:
             writeln(dim(msg[:300]))
-        confirm("Нажмите Enter для продолжения")
+        confirm(_("Press Enter to continue"))
         return ScreenResult.none()
 
     def _manual_input(self) -> ScreenResult:
@@ -332,8 +334,8 @@ class GpgKeyScreen(Screen):
         if v:
             self._acc["gpg_key"] = v
             self.config.save()
-            writeln(f"Ключ установлен: {v[-8:]}")
+            writeln(_("Key set: {keyid}").format(keyid=v[-8:]))
         return ScreenResult.none()
 
     def get_hint(self):
-        return "q-назад"
+        return _("q:back")

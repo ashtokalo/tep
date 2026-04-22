@@ -8,6 +8,7 @@ cursor-home + erase-tail — no flicker.
 import math
 import sys
 
+from tep.i18n import _
 from tep.utils import (
     bold,
     cyan,
@@ -55,7 +56,7 @@ def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0,
     """Print the breadcrumb prompt line. Always direct to stdout (interactive)."""
     path = "/" + "/".join(parts) if parts else "/"
     if total_pages > 1:
-        path += f"  стр. {page + 1} из {total_pages}"
+        path += "  " + _("p. {current} of {total}").format(current=page + 1, total=total_pages)
     loading_part = f" {yellow(loading)}" if loading else ""
     prompt = f"{bold(path)}{loading_part} {bold(cyan('?'))} "
     sys.stdout.write(prompt)
@@ -143,7 +144,7 @@ def format_message_row(
     mark = "*" if unread else " "
     flag = "!" if flagged else ""
 
-    subject_s = truncate(sanitize(subject) or "(без темы)", width - 5 - len(flag))
+    subject_s = truncate(sanitize(subject) or _("(no subject)"), width - 5 - len(flag))
     sender = sanitize(sender)
 
     if error:
@@ -195,7 +196,7 @@ def _format_sender_with_email(sender: str, dim_fn) -> str:
 def format_folder_row(name: str, unseen: int = 0) -> str:
     """Format a folder row."""
     if unseen > 0:
-        return f"{name} - {green(str(unseen) + ' новых')}"
+        return name + " - " + green(str(unseen) + " " + _("new"))
     return name
 
 
@@ -204,7 +205,7 @@ def format_account_row(name: str, unseen: int = 0, error: str | None = None) -> 
     if error:
         return f"{name} ({red(error)})"
     if unseen > 0:
-        return f"{name} - {yellow(str(unseen) + ' новых')}"
+        return name + " - " + yellow(str(unseen) + " " + _("new"))
     return name
 
 

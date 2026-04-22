@@ -8,6 +8,8 @@ import re
 import ssl
 from email.message import Message
 
+from tep.i18n import _
+
 logger = logging.getLogger(__name__)
 
 
@@ -280,7 +282,7 @@ class ImapClient:
     def reconnect(self) -> str | None:
         """Reconnect using stored credentials. Returns error or None."""
         if not self._server or not self._login:
-            return "Нет данных для переподключения"
+            return _("No credentials for reconnection")
         return self.connect(self._server, self._port, self._login, self._password)
 
     def connect(self, server: str, port: int, login: str, password: str,
@@ -304,10 +306,10 @@ class ImapClient:
             return None
         except imaplib.IMAP4.error as e:
             self._conn = None
-            return f"Ошибка IMAP: {e}"
+            return _("IMAP error: {e}").format(e=e)
         except Exception as e:
             self._conn = None
-            return f"Ошибка подключения: {e}"
+            return _("Connection error: {e}").format(e=e)
 
     def disconnect(self):
         if self._conn:
@@ -407,43 +409,43 @@ class ImapClient:
         """Create a folder. Returns error or None."""
         self._check_connection()
         if not self._conn:
-            return "Нет подключения"
+            return _("No connection")
         try:
             status, _ = self._conn.create(name)
             if status != "OK":
-                return f"Ошибка создания папки: {status}"
+                return _("Folder creation error: {e}").format(e=status)
             self._conn.subscribe(name)
             return None
         except Exception as e:
-            return f"Ошибка создания папки: {e}"
+            return _("Folder creation error: {e}").format(e=e)
 
     def delete_folder(self, name: str) -> str | None:
         """Delete an empty folder. Returns error or None."""
         self._check_connection()
         if not self._conn:
-            return "Нет подключения"
+            return _("No connection")
         try:
             # Check if folder is empty
             _, total = self.get_folder_status(name)
             if total > 0:
-                return f"Папка не пуста ({total} писем)"
+                return _("Folder not empty ({count} messages)").format(count=total)
             self._conn.unsubscribe(name)
             status, _ = self._conn.delete(name)
             if status != "OK":
-                return f"Ошибка удаления папки: {status}"
+                return _("Folder deletion error: {e}").format(e=status)
             return None
         except Exception as e:
-            return f"Ошибка удаления папки: {e}"
+            return _("Folder deletion error: {e}").format(e=e)
 
     def rename_folder(self, old_name: str, new_name: str) -> str | None:
         """Rename a folder. Returns error or None."""
         self._check_connection()
         if not self._conn:
-            return "Нет подключения"
+            return _("No connection")
         try:
             status, _ = self._conn.rename(old_name, new_name)
             if status != "OK":
-                return f"Ошибка переименования: {status}"
+                return _("Rename error: {e}").format(e=status)
             # Update subscription
             try:
                 self._conn.unsubscribe(old_name)
@@ -452,7 +454,7 @@ class ImapClient:
                 pass
             return None
         except Exception as e:
-            return f"Ошибка переименования: {e}"
+            return _("Rename error: {e}").format(e=e)
 
     def select_folder(self, folder_name: str) -> int:
         """Select a folder. Returns message count."""
@@ -594,7 +596,7 @@ class ImapClient:
                             msg = email.message_from_string("")
 
                         sender = _decode_header(msg.get("From", ""))
-                        subject = _decode_header(msg.get("Subject", "(без темы)"))
+                        subject = _decode_header(msg.get("Subject", _("(no subject)")))
                         date = msg.get("Date", "")
 
                         # High-priority headers also count as flagged
@@ -610,7 +612,7 @@ class ImapClient:
                         if uid_match:
                             uid = uid_match.group(1)
                         messages.append(MessageInfo(
-                            uid, "(ошибка разбора)", str(e), "", True, 0,
+                            uid, _("(parse error)"), str(e), "", True, 0,
                             error=True,
                         ))
                 i += 1
@@ -845,12 +847,14 @@ class ImapClient:
         self.select_folder(folder_name)
         try:
             # Try to find Trash folder
-            trash_names = ["Trash", "[Gmail]/Trash", "Deleted", "Корзина",
-                          "[Gmail]/Корзина", "Deleted Items", "Удалённые"]
+            trash_names = ["Trash", "[Gmail]/Trash", "Deleted",
+                          "Deleted Items"]
+            trash_display = {_("Trash").lower(), "trash",
+                             _("Deleted").lower(), "deleted"}
             trash = None
             folders = self.get_folders()
             for f in folders:
-                if f.raw_name in trash_names or f.name.lower() in ("корзина", "trash", "удалённые"):
+                if f.raw_name in trash_names or f.name.lower() in trash_display:
                     trash = f.raw_name
                     break
 
@@ -865,7 +869,7 @@ class ImapClient:
             return None
         except Exception as e:
             logger.error("Failed to delete message %s: %s", uid, e)
-            return f"Ошибка удаления: {e}"
+            return _("Delete error: {e}").format(e=e)
 
     def move_message(self, folder_name: str, uid: str, target: str) -> str | None:
         """Move message to another folder. Returns error or None."""
@@ -878,7 +882,7 @@ class ImapClient:
             return None
         except Exception as e:
             logger.error("Failed to move message %s: %s", uid, e)
-            return f"Ошибка перемещения: {e}"
+            return _("Move error: {e}").format(e=e)
 
     def delete_batch(self, folder_name: str, uids: list[str]) -> tuple[int, int]:
         """Delete multiple messages. Returns (deleted_count, error_count)."""
@@ -927,7 +931,7 @@ class ImapClient:
             return None
         except Exception as e:
             logger.error("Failed to copy message %s: %s", uid, e)
-            return f"Ошибка копирования: {e}"
+            return _("Copy error: {e}").format(e=e)
 
     def copy_batch(self, folder_name: str, uids: list[str], target: str) -> tuple[int, int]:
         """Copy multiple messages. Returns (copied_count, error_count)."""
@@ -960,23 +964,22 @@ class ImapClient:
         """Save sent message to Sent folder via IMAP APPEND. Returns error or None."""
         self._check_connection()
         if not self._conn:
-            return "Нет соединения"
+            return _("No connection")
         try:
             # Find Sent folder
             sent_names = ["Sent", "INBOX.Sent", "[Gmail]/Sent Mail",
-                          "Sent Items", "Sent Messages",
-                          "Отправленные", "[Gmail]/Отправленные"]
+                          "Sent Items", "Sent Messages"]
+            sent_display = {_("Sent").lower(), "sent",
+                            "sent items", "sent messages"}
             sent_folder = None
             folders = self.get_folders()
             for f in folders:
-                if f.raw_name in sent_names or f.name.lower() in (
-                    "отправленные", "sent", "sent items", "sent messages",
-                ):
+                if f.raw_name in sent_names or f.name.lower() in sent_display:
                     sent_folder = f.raw_name
                     break
 
             if not sent_folder:
-                return "Папка Отправленные не найдена"
+                return _("Sent folder not found")
 
             import time as _time
             quoted = f'"{sent_folder}"' if " " in sent_folder else sent_folder
@@ -987,7 +990,7 @@ class ImapClient:
             return None
         except Exception as e:
             logger.error("Failed to append to sent: %s", e)
-            return f"Ошибка сохранения в Отправленные: {e}"
+            return _("Error saving to Sent: {e}").format(e=e)
 
 
     def append_to_drafts(self, message_bytes: bytes,
@@ -995,21 +998,20 @@ class ImapClient:
         """Save draft to Drafts folder via IMAP APPEND. Returns error or None."""
         self._check_connection()
         if not self._conn:
-            return "Нет соединения"
+            return _("No connection")
         try:
             drafts_names = ["Drafts", "INBOX.Drafts", "[Gmail]/Drafts",
-                            "Черновики", "[Gmail]/Черновики", "Draft"]
+                            "Draft"]
+            drafts_display = {_("Drafts").lower(), "drafts", "draft"}
             drafts_folder = None
             folders = self.get_folders()
             for f in folders:
-                if f.raw_name in drafts_names or f.name.lower() in (
-                    "черновики", "drafts", "draft",
-                ):
+                if f.raw_name in drafts_names or f.name.lower() in drafts_display:
                     drafts_folder = f.raw_name
                     break
 
             if not drafts_folder:
-                return "Папка Черновики не найдена"
+                return _("Drafts folder not found")
 
             import time as _time
             quoted = f'"{drafts_folder}"' if " " in drafts_folder else drafts_folder
@@ -1020,50 +1022,55 @@ class ImapClient:
             return None
         except Exception as e:
             logger.error("Failed to append to drafts: %s", e)
-            return f"Ошибка сохранения в Черновики: {e}"
+            return _("Error saving to Drafts: {e}").format(e=e)
 
 
 # Folder name translation
 
 _FOLDER_NAMES = {
-    "inbox": "Входящие",
-    "sent": "Отправленные",
-    "drafts": "Черновики",
-    "trash": "Корзина",
-    "junk": "Спам",
-    "spam": "Спам",
-    "archive": "Архив",
-    "deleted": "Удалённые",
-    "deleted items": "Удалённые",
-    "[gmail]/sent mail": "Отправленные",
-    "[gmail]/drafts": "Черновики",
-    "[gmail]/trash": "Корзина",
-    "[gmail]/spam": "Спам",
-    "[gmail]/all mail": "Вся почта",
-    "[gmail]/starred": "Помеченные",
-    "[gmail]/important": "Важные",
+    "inbox": "Inbox",
+    "sent": "Sent",
+    "drafts": "Drafts",
+    "trash": "Trash",
+    "junk": "Spam",
+    "spam": "Spam",
+    "archive": "Archive",
+    "deleted": "Deleted",
+    "deleted items": "Deleted",
+    "[gmail]/sent mail": "Sent",
+    "[gmail]/drafts": "Drafts",
+    "[gmail]/trash": "Trash",
+    "[gmail]/spam": "Spam",
+    "[gmail]/all mail": "All Mail",
+    "[gmail]/starred": "Starred",
+    "[gmail]/important": "Important",
 }
 
-# Priority order for folder sorting
-_FOLDER_ORDER = {
-    "Входящие": 0,
-    "Отправленные": 1,
-    "Черновики": 2,
-    "Архив": 3,
-    "Спам": 4,
-    "Корзина": 5,
-    "Удалённые": 5,
+# Priority order for folder sorting (uses English canonical names)
+_FOLDER_ORDER_EN = {
+    "Inbox": 0,
+    "Sent": 1,
+    "Drafts": 2,
+    "Archive": 3,
+    "Spam": 4,
+    "Trash": 5,
+    "Deleted": 5,
 }
 
 
 def _translate_folder_name(name: str) -> str:
     lower = name.lower()
     if lower in _FOLDER_NAMES:
-        return _FOLDER_NAMES[lower]
+        en_name = _FOLDER_NAMES[lower]
+        return _(en_name)
     return name
 
 
 def _sort_folders(folders: list[FolderInfo]) -> list[FolderInfo]:
+    # Build a translated order map by translating the English canonical names
+    folder_order = {}
+    for en_name, priority in _FOLDER_ORDER_EN.items():
+        folder_order[_(en_name)] = priority
     def key(f: FolderInfo) -> tuple[int, str]:
-        return (_FOLDER_ORDER.get(f.name, 99), f.name)
+        return (folder_order.get(f.name, 99), f.name)
     return sorted(folders, key=key)

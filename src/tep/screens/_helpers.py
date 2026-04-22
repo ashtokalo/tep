@@ -2,6 +2,7 @@
 send result handling, bulk operations."""
 
 from tep.display import writeln
+from tep.i18n import _
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import red
 
@@ -9,21 +10,20 @@ from tep.utils import red
 # --- Command aliases (shared across messages, search, reader screens) ---
 
 COMMAND_ALIASES = {
-    "del": "delete", "удалить": "delete",
-    "mv": "move", "переместить": "move",
-    "cp": "copy", "копировать": "copy", "скопировать": "copy",
-    "поиск-regex": "grep",
-    "найти": "search", "find": "search", "поиск": "search",
-    "ответить": "reply",
-    "всем": "reply-all",
-    "переслать": "forward",
-    "написать": "compose", "new": "compose",
-    "save": "export", "сохранить": "export",
-    "mr": "mark-read", "прочитано": "mark-read",
-    "mur": "mark-unread", "непрочитано": "mark-unread",
-    "mi": "mark-important", "важное": "mark-important",
-    "mni": "mark-not-important", "неважное": "mark-not-important",
-    "проверить": "verify",
+    "del": "delete", _("delete"): "delete",
+    "mv": "move", _("move"): "move",
+    "cp": "copy",
+    _("find"): "search", "find": "search",
+    _("reply"): "reply",
+    _("reply-all"): "reply-all",
+    _("forward"): "forward",
+    _("compose"): "compose", "new": "compose",
+    "save": "export", _("export"): "export",
+    "mr": "mark-read",
+    "mur": "mark-unread",
+    "mi": "mark-important",
+    "mni": "mark-not-important",
+    _("verify"): "verify",
 }
 
 
@@ -36,13 +36,13 @@ def account_index(config, account_id: int) -> int:
 
 
 def folder_path(config, account_id: int, folder_name: str) -> str:
-    """Build absolute folder path like /1/Входящие."""
+    """Build absolute folder path like /1/Inbox."""
     return f"/{account_index(config, account_id)}/{folder_name}"
 
 
 class FolderPicker(Screen):
     """Universal folder picker for move/copy — returns selected folder
-    as command continuation. Shows 'Другой аккаунт' at index 0."""
+    as command continuation. Shows 'Other account' at index 0."""
 
     def __init__(self, config, connections, account_id: int,
                  folders: list, copy_only: bool = False,
@@ -76,9 +76,9 @@ class FolderPicker(Screen):
         return self.folders
 
     def get_breadcrumb(self):
-        verb = "Скопировать в" if self.copy_only else "Переместить в"
+        verb = _("Copy to") if self.copy_only else _("Move to")
         if self._showing_accounts:
-            return [verb, "аккаунт"]
+            return [verb, _("account")]
         if self._showing_account_folders is not None:
             acc = self.config.get_account(self._showing_account_folders)
             name = acc.get("name", "?") if acc else "?"
@@ -88,7 +88,7 @@ class FolderPicker(Screen):
     def render(self):
         from tep.display import render_list_items, render_hint
         render_list_items(self._build_rows())
-        render_hint("q-отмена  j/k-листать")
+        render_hint(_("q:cancel j/k:scroll"))
 
     def _build_rows(self) -> list[str]:
         from tep.display import PAGE_SIZE, paginate
@@ -105,13 +105,13 @@ class FolderPicker(Screen):
             page_items, self.total_pages = paginate(names, self.page)
             return page_items
 
-        # Main view: [Другой аккаунт] + folders
-        combined = [None] + list(self.folders)  # None = sentinel for "другой"
+        # Main view: [Other account] + folders
+        combined = [None] + list(self.folders)  # None = sentinel for "other"
         page_items, self.total_pages = paginate(combined, self.page)
         rows = []
         for item in page_items:
             if item is None:
-                rows.append(yellow("Другой аккаунт"))
+                rows.append(yellow(_("Other account")))
             else:
                 rows.append(item.name)
         return rows
@@ -146,7 +146,7 @@ class FolderPicker(Screen):
         if 0 <= idx < len(page_items):
             item = page_items[idx]
             if item is None:
-                # "Другой аккаунт"
+                # "Other account"
                 self._showing_accounts = True
                 self.page = 0
                 return ScreenResult.none()
@@ -188,7 +188,7 @@ def cross_account_copy(src_client, src_folder: str, uid: str,
     try:
         msg = src_client.fetch_message(src_folder, uid)
         if not msg:
-            return f"Не удалось загрузить письмо #{uid}"
+            return _("Failed to load message #{uid}").format(uid=uid)
         raw = msg.as_bytes()
         # APPEND to destination
         import imaplib
@@ -197,10 +197,10 @@ def cross_account_copy(src_client, src_folder: str, uid: str,
             dst_folder.encode() if isinstance(dst_folder, str) else dst_folder,
             None, None, raw)
         if status != "OK":
-            return f"Ошибка APPEND: {status}"
+            return _("APPEND error: {status}").format(status=status)
         return None
     except Exception as e:
-        return f"Ошибка копирования: {e}"
+        return _("Copy error: {error}").format(error=e)
 
 
 def resolve_command(command: str) -> tuple[str, str]:
@@ -225,11 +225,11 @@ def parse_indices(args: str, max_count: int,
     try:
         indices = sorted(set(int(x) for x in tokens if x.lstrip("-").isdigit()))
     except ValueError:
-        writeln(red(f"Укажите номера писем, например: {cmd_example}"))
+        writeln(red(_("Specify message numbers, e.g.: {example}").format(example=cmd_example)))
         return None
     valid = [i for i in indices if 0 <= i < max_count]
     if not valid:
-        writeln(red("Нет писем с такими номерами"))
+        writeln(red(_("No messages with these numbers")))
         return None
     return valid
 
@@ -246,11 +246,11 @@ def parse_indices_with_path(args: str, max_count: int,
     try:
         indices = sorted(set(int(x) for x in tokens if x))
     except ValueError:
-        writeln(red(f"Укажите номера писем, например: {cmd_example}"))
+        writeln(red(_("Specify message numbers, e.g.: {example}").format(example=cmd_example)))
         return None, ""
     valid = [i for i in indices if 0 <= i < max_count]
     if not valid:
-        writeln(red("Нет писем с такими номерами"))
+        writeln(red(_("No messages with these numbers")))
         return None, ""
     return valid, path
 
@@ -267,24 +267,26 @@ def parse_indices_with_dir(args: str, max_count: int,
     try:
         indices = sorted(set(int(x) for x in tokens if x))
     except ValueError:
-        writeln(red(f"Укажите номера писем, например: {cmd_example}"))
+        writeln(red(_("Specify message numbers, e.g.: {example}").format(example=cmd_example)))
         return None, ""
     valid = [i for i in indices if 0 <= i < max_count]
     if not valid:
-        writeln(red("Нет писем с такими номерами"))
+        writeln(red(_("No messages with these numbers")))
         return None, ""
     return valid, dest_dir
 
 
 # --- Send result handling ---
 
-def handle_send_result(err: str | None, success_msg: str = "Отправлено!",
+def handle_send_result(err: str | None, success_msg: str = "",
                        on_success=None) -> ScreenResult:
     """Show send result with proper error handling (waits for Enter on error)."""
+    if not success_msg:
+        success_msg = _("Sent!")
     if err:
         writeln(red(err))
         from tep.input import confirm
-        confirm("Нажмите Enter")
+        confirm(_("Press Enter"))
     else:
         if on_success:
             on_success()

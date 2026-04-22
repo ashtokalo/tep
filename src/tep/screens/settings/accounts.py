@@ -2,6 +2,7 @@
 
 from tep.config import Config, guess_servers
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.input import confirm, read_input_cooked, read_password
 from tep.screens.base import Screen, ScreenResult
@@ -17,10 +18,10 @@ class AccountsSettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return ["настройки", "аккаунты"]
+        return [_("settings"), _("accounts")]
 
     def render(self):
-        rows = [yellow("Добавить аккаунт")]
+        rows = [yellow(_("Add account"))]
         for acc in self.config.accounts:
             name = acc.get("name", acc.get("login", "?"))
             server = acc.get("imap_server", "")
@@ -43,58 +44,58 @@ class AccountsSettingsScreen(Screen):
         return ScreenResult.none()
 
     def _create_account(self) -> ScreenResult:
-        writeln(yellow("--- Создание аккаунта ---"))
+        writeln(yellow(_("--- Create account ---")))
 
-        name = read_input_cooked("Название аккаунта: ")
+        name = read_input_cooked(_("Account name: "))
         if not name:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
 
-        login = read_input_cooked("Email / логин: ")
+        login = read_input_cooked(_("Email / login: "))
         if not login:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
 
-        password = read_password("Пароль: ")
+        password = read_password(_("Password: "))
         if not password:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
 
         imap_srv, imap_port, smtp_srv, smtp_port = guess_servers(login)
 
-        v = read_input_cooked("IMAP сервер: ", prefill=imap_srv)
+        v = read_input_cooked(_("IMAP server: "), prefill=imap_srv)
         if v is None:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
         if v:
             imap_srv = v
-        v = read_input_cooked("IMAP порт: ", prefill=imap_port)
+        v = read_input_cooked(_("IMAP port: "), prefill=imap_port)
         if v is None:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
         if v:
             imap_port = v
-        v = read_input_cooked("SMTP сервер: ", prefill=smtp_srv)
+        v = read_input_cooked(_("SMTP server: "), prefill=smtp_srv)
         if v is None:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
         if v:
             smtp_srv = v
-        v = read_input_cooked("SMTP порт: ", prefill=smtp_port)
+        v = read_input_cooked(_("SMTP port: "), prefill=smtp_port)
         if v is None:
-            writeln("Отменено.")
+            writeln(_("Cancelled."))
             return ScreenResult.none()
         if v:
             smtp_port = v
 
         # Test connection
-        writeln("Проверка подключения...")
+        writeln(_("Testing connection..."))
         imap = ImapClient()
         err = imap.connect(imap_srv, int(imap_port), login, password)
         if err:
             writeln(red(f"IMAP: {err}"))
-            if not confirm("Сохранить аккаунт несмотря на ошибку? (y/n)"):
-                writeln("Отменено.")
+            if not confirm(_("Save account despite error? (y/n)")):
+                writeln(_("Cancelled."))
                 return ScreenResult.none()
         else:
             writeln(green("IMAP: OK"))
@@ -117,8 +118,8 @@ class AccountsSettingsScreen(Screen):
             "password": password,
         }
         self.config.add_account(account)
-        writeln(green(f"Аккаунт «{name}» создан."))
+        writeln(green(_('Account "{name}" created.').format(name=name)))
         return ScreenResult.none()
 
     def get_hint(self):
-        return "q-назад  h-помощь"
+        return _("q:back h:help")

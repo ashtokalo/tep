@@ -5,6 +5,8 @@ import shutil
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 
+from tep.i18n import _
+
 
 def get_terminal_width() -> int:
     return shutil.get_terminal_size((80, 24)).columns
@@ -67,9 +69,9 @@ def format_size(size_bytes: int) -> str:
 
 def format_date(date_value) -> str:
     """Format date for message list display. Accepts datetime, string, or None."""
-    months_ru = [
-        "янв", "фев", "мар", "апр", "май", "июн",
-        "июл", "авг", "сен", "окт", "ноя", "дек",
+    months_short = [
+        _("Jan"), _("Feb"), _("Mar"), _("Apr"), _("May"), _("Jun"),
+        _("Jul"), _("Aug"), _("Sep"), _("Oct"), _("Nov"), _("Dec"),
     ]
     if date_value is None:
         return ""
@@ -83,8 +85,8 @@ def format_date(date_value) -> str:
         if date_value.date() == now.date():
             return date_value.strftime("%H:%M")
         if date_value.year == now.year:
-            return f"{date_value.day:02d} {months_ru[date_value.month - 1]}"
-        return f"{date_value.day:02d} {months_ru[date_value.month - 1]} {date_value.year}"
+            return f"{date_value.day:02d} {months_short[date_value.month - 1]}"
+        return f"{date_value.day:02d} {months_short[date_value.month - 1]} {date_value.year}"
     return str(date_value)
 
 
@@ -104,9 +106,11 @@ def format_date_list(date_value) -> str:
 
 def format_date_full(date_value) -> str:
     """Format date for message reader header."""
-    months_ru = [
-        "января", "февраля", "марта", "апреля", "мая", "июня",
-        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+    from tep.i18n import _
+    months = [
+        _("January"), _("February"), _("March"), _("April"),
+        _("May"), _("June"), _("July"), _("August"),
+        _("September"), _("October"), _("November"), _("December"),
     ]
     if date_value is None:
         return ""
@@ -117,7 +121,7 @@ def format_date_full(date_value) -> str:
             return date_value
     if isinstance(date_value, datetime):
         return (
-            f"{date_value.day} {months_ru[date_value.month - 1]} "
+            f"{date_value.day} {months[date_value.month - 1]} "
             f"{date_value.year}, {date_value.strftime('%H:%M')}"
         )
     return str(date_value)
@@ -156,3 +160,31 @@ def red(text: str) -> str:
 
 def cyan(text: str) -> str:
     return _wrap("36", text)
+
+
+def render_markdown(text: str) -> str:
+    """Render basic Markdown to ANSI terminal output.
+    Supports: # headings, **bold**, *italic*, `code`, --- separator."""
+    import re
+    lines = []
+    for line in text.splitlines():
+        # Headings
+        if line.startswith("### "):
+            lines.append(bold(line[4:]))
+            continue
+        if line.startswith("## "):
+            lines.append(bold(cyan(line[3:])))
+            continue
+        if line.startswith("# "):
+            lines.append(bold(cyan(line[2:])))
+            continue
+        # Horizontal rule
+        if re.match(r'^-{3,}\s*$', line):
+            lines.append(dim("─" * 40))
+            continue
+        # Inline formatting
+        line = re.sub(r'\*\*(.+?)\*\*', lambda m: bold(m.group(1)), line)
+        line = re.sub(r'(?<!\*)\*([^*]+?)\*(?!\*)', lambda m: _wrap("3", m.group(1)), line)  # italic
+        line = re.sub(r'`([^`]+?)`', lambda m: cyan(m.group(1)), line)
+        lines.append(line)
+    return "\n".join(lines)

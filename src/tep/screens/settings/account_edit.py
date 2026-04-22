@@ -2,6 +2,7 @@
 
 from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.input import confirm, read_input_cooked
 from tep.screens.base import Screen, ScreenResult
@@ -20,22 +21,22 @@ class AccountEditScreen(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return ["настройки", "аккаунты", self._acc.get("name", "?")]
+        return [_("settings"), _("accounts"), self._acc.get("name", "?")]
 
     def render(self):
         a = self._acc
-        from_name = a.get("from_name", "") or dim("(не задано)")
-        email = a.get("email", "") or dim("(используется логин)")
-        sig_status = green("есть") if a.get("signature") else dim("нет")
+        from_name = a.get("from_name", "") or dim(_("(not set)"))
+        email = a.get("email", "") or dim(_("(uses login)"))
+        sig_status = green(_("yes")) if a.get("signature") else dim(_("no"))
         rows = [
-            f"Название: {a.get('name', '?')}",
-            f"Имя отправителя: {from_name}",
-            f"Email: {email}",
-            f"Подпись: {sig_status}",
-            "Безопасность",
-            "Настройки IMAP",
-            "Настройки SMTP",
-            red("Удалить аккаунт"),
+            _("Name: {value}").format(value=a.get('name', '?')),
+            _("Sender name: {value}").format(value=from_name),
+            _("Email: {value}").format(value=email),
+            _("Signature: {value}").format(value=sig_status),
+            _("Security"),
+            _("IMAP settings"),
+            _("SMTP settings"),
+            red(_("Delete account")),
         ]
         render_list_items(rows)
         render_hint(self.get_hint())
@@ -69,7 +70,7 @@ class AccountEditScreen(Screen):
         return ScreenResult.none()
 
     def _edit_name(self) -> ScreenResult:
-        v = read_input_cooked("Название аккаунта: ",
+        v = read_input_cooked(_("Account name: "),
                               prefill=self._acc.get("name", ""))
         if v is None:
             return ScreenResult.none()
@@ -77,11 +78,11 @@ class AccountEditScreen(Screen):
         if v:
             self._acc["name"] = v
             self.config.save()
-            writeln("Сохранено.")
+            writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_from_name(self) -> ScreenResult:
-        v = read_input_cooked("Имя отправителя: ",
+        v = read_input_cooked(_("Sender name: "),
                               prefill=self._acc.get("from_name", ""))
         if v is None:
             return ScreenResult.none()
@@ -91,11 +92,11 @@ class AccountEditScreen(Screen):
         else:
             self._acc.pop("from_name", None)
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_email(self) -> ScreenResult:
-        writeln(dim("Email для заголовка From. Пусто = использовать логин."))
+        writeln(dim(_("Email for From header. Empty = use login.")))
         v = read_input_cooked("Email: ",
                               prefill=self._acc.get("email", ""))
         if v is None:
@@ -106,7 +107,7 @@ class AccountEditScreen(Screen):
         else:
             self._acc.pop("email", None)
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_signature(self) -> ScreenResult:
@@ -131,19 +132,19 @@ class AccountEditScreen(Screen):
         else:
             self._acc.pop("signature", None)
         self.config.save()
-        writeln("Сохранено.")
+        writeln(_("Saved."))
         return ScreenResult.none()
 
     def _delete_account(self) -> ScreenResult:
         name = self._acc.get("name", "?")
-        if confirm(f'Удалить аккаунт «{name}»? (y/n)'):
+        if confirm(_('Delete account "{name}"? (y/n)').format(name=name)):
             if self.account_id in self.connections:
                 self.connections[self.account_id].disconnect()
                 del self.connections[self.account_id]
             self.config.remove_account(self.account_id)
-            writeln(f"Аккаунт «{name}» удалён.")
+            writeln(_('Account "{name}" deleted.').format(name=name))
             return ScreenResult.quit()
         return ScreenResult.none()
 
     def get_hint(self):
-        return "q-назад  h-помощь"
+        return _("q:back h:help")

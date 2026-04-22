@@ -2,6 +2,7 @@
 
 from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
+from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import dim, green, red, yellow
@@ -10,7 +11,7 @@ from tep.utils import dim, green, red, yellow
 def _format_gpg_key(key: str) -> str:
     """Format GPG key ID for display, resolving uid if possible."""
     if not key:
-        return dim("(не задан)")
+        return dim(_("(not set)"))
     from tep.services.gpg import list_secret_keys
     for k in list_secret_keys():
         if k["keyid"] == key or k["keyid"].endswith(key):
@@ -29,20 +30,20 @@ class SecuritySettingsScreen(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return ["настройки", "аккаунты",
-                self._acc.get("name", "?"), "безопасность"]
+        return [_("settings"), _("accounts"),
+                self._acc.get("name", "?"), _("security")]
 
     def render(self):
         a = self._acc
         key_display = _format_gpg_key(a.get("gpg_key", ""))
-        sign_all = green("да") if a.get("gpg_sign_all") else "нет"
-        verify_all = green("да") if a.get("gpg_verify_all") else "нет"
-        attach_key = green("да") if a.get("gpg_attach_key") else "нет"
+        sign_all = green(_("yes")) if a.get("gpg_sign_all") else _("no")
+        verify_all = green(_("yes")) if a.get("gpg_verify_all") else _("no")
+        attach_key = green(_("yes")) if a.get("gpg_attach_key") else _("no")
         rows = [
-            f"GPG-ключ для подписи: {key_display}",
-            f"Подписывать все исходящие: {sign_all}",
-            f"Проверять все входящие: {verify_all}",
-            f"Всегда отправлять свой открытый ключ: {attach_key}",
+            _("GPG signing key: {value}").format(value=key_display),
+            _("Sign all outgoing: {value}").format(value=sign_all),
+            _("Verify all incoming: {value}").format(value=verify_all),
+            _("Always attach public key: {value}").format(value=attach_key),
         ]
         render_list_items(rows)
         render_hint(self.get_hint())
@@ -56,22 +57,22 @@ class SecuritySettingsScreen(Screen):
         if key == "1":
             self._acc["gpg_sign_all"] = not self._acc.get("gpg_sign_all", False)
             self.config.save()
-            status = "включено" if self._acc["gpg_sign_all"] else "выключено"
-            writeln(f"Подпись исходящих: {status}")
+            status = _("enabled") if self._acc["gpg_sign_all"] else _("disabled")
+            writeln(_("Outgoing signing: {status}").format(status=status))
             return ScreenResult.none()
         if key == "2":
             self._acc["gpg_verify_all"] = not self._acc.get("gpg_verify_all", False)
             self.config.save()
-            status = "включено" if self._acc["gpg_verify_all"] else "выключено"
-            writeln(f"Проверка входящих: {status}")
+            status = _("enabled") if self._acc["gpg_verify_all"] else _("disabled")
+            writeln(_("Incoming verification: {status}").format(status=status))
             return ScreenResult.none()
         if key == "3":
             self._acc["gpg_attach_key"] = not self._acc.get("gpg_attach_key", False)
             self.config.save()
-            status = "включено" if self._acc["gpg_attach_key"] else "выключено"
-            writeln(f"Вложение открытого ключа: {status}")
+            status = _("enabled") if self._acc["gpg_attach_key"] else _("disabled")
+            writeln(_("Public key attachment: {status}").format(status=status))
             return ScreenResult.none()
         return ScreenResult.none()
 
     def get_hint(self):
-        return "q-назад  h-помощь"
+        return _("q:back h:help")

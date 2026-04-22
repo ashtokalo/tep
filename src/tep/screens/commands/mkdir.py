@@ -6,6 +6,7 @@ Usage: mkdir NewFolder           — relative to current account/folder
 """
 
 from tep.display import writeln
+from tep.i18n import _
 from tep.input import confirm
 from tep.screens.base import ScreenResult
 from tep.utils import red, green
@@ -13,7 +14,7 @@ from tep.utils import red, green
 
 def _error(msg: str) -> ScreenResult:
     writeln(red(msg))
-    confirm("Нажмите Enter")
+    confirm(_("Press Enter"))
     return ScreenResult.none()
 
 
@@ -28,22 +29,22 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     if name.startswith("/"):
         parts = name.lstrip("/").split("/", 1)
         if len(parts) < 2 or not parts[1]:
-            return _error("Укажите имя папки: mkdir /1/ИмяПапки")
+            return _error(_("Specify folder name: mkdir /1/FolderName"))
         try:
             acc_idx = int(parts[0])
         except ValueError:
-            return _error(f"Неверный аккаунт: {parts[0]}")
+            return _error(_("Invalid account: {value}").format(value=parts[0]))
         if acc_idx < 1 or acc_idx > len(ctx.config.accounts):
-            return _error(f"Аккаунт не найден: {acc_idx}")
+            return _error(_("Account not found: {id}").format(id=acc_idx))
         account_id = ctx.config.accounts[acc_idx - 1].get("id", 0)
         name = parts[1]
 
     if not account_id:
-        return _error("Укажите аккаунт: mkdir /1/ИмяПапки")
+        return _error(_("Specify account: mkdir /1/FolderName"))
 
     client = ctx.get_client(account_id)
     if not client:
-        return _error("Нет подключения")
+        return _error(_("No connection"))
 
     delim = client.delimiter
 
@@ -60,7 +61,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     if err:
         return _error(err)
 
-    writeln(green(f"Папка «{name}» создана."))
-    confirm("Нажмите Enter")
+    writeln(green(_('Folder "{name}" created.').format(name=name)))
+    confirm(_("Press Enter"))
     ctx.invalidate_folders(account_id)
     return ScreenResult.none()

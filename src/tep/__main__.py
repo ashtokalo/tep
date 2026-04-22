@@ -5,6 +5,7 @@ import sys
 
 from tep import __version__
 from tep.config import Config, get_cache_dir
+from tep.i18n import _, load_text
 
 # CLI commands that trigger non-interactive mode
 CLI_COMMANDS = {
@@ -16,6 +17,7 @@ CLI_COMMANDS = {
     "discover",
     "contacts-export", "contacts-import", "contacts-search", "contacts-clear",
     "mkdir",
+    "help", "version",
 }
 
 
@@ -35,28 +37,52 @@ def main():
 
     args = sys.argv[1:]
 
-    # Extract global options before command (json is default for CLI)
+    # Extract global options before command
     fmt = "json"
+    no_locale = False
     remaining = []
     i = 0
     while i < len(args):
         if args[i] in ("--format", "-f") and i + 1 < len(args):
             fmt = args[i + 1]
             i += 2
+        elif args[i] == "--no-locale":
+            no_locale = True
+            i += 1
         else:
             remaining.append(args[i])
             i += 1
 
+    # Init i18n: --no-locale forces English, otherwise config.language or auto
+    from tep.i18n import init as i18n_init
+    if no_locale:
+        i18n_init("en")
+    else:
+        lang = None
+        try:
+            import json as _json
+            from tep.config import get_config_dir
+            cfg_path = get_config_dir() / "settings.json"
+            if cfg_path.exists():
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    lang = _json.load(f).get("language") or None
+        except Exception:
+            pass
+        i18n_init(lang)
+
     if not remaining:
         return _interactive(None)
 
-    if remaining[0] == "--version":
+    if remaining[0] in ("--version", "version"):
         print(f"tep {__version__}")
         return 0
 
     if remaining[0] in ("--help", "-h"):
         _print_help()
         return 0
+
+    if remaining[0] == "help":
+        return _cli_help(remaining[1:])
 
     if remaining[0] in CLI_COMMANDS:
         return _cli(remaining, fmt)
@@ -77,8 +103,8 @@ def _interactive(start_path: str | None = None):
         config.save()
 
     if not config.accounts:
-        print("Нет настроенных аккаунтов.")
-        print("Запустите tep и зайдите в настройки для создания аккаунта.")
+        print(_("No configured accounts."))
+        print(_("Run tep and go to settings to create an account."))
 
     from tep.app import App
     app = App(config, start_path=start_path)
@@ -104,10 +130,10 @@ def _cli(args, fmt="text"):
 
     config = Config()
     if not config.load():
-        print("Нет настроек. Сначала запустите tep для настройки аккаунтов.", file=sys.stderr)
+        print(_("No settings. Run tep first to configure accounts."), file=sys.stderr)
         return 1
     if not config.accounts:
-        print("Нет настроенных аккаунтов.", file=sys.stderr)
+        print(_("No configured accounts."), file=sys.stderr)
         return 1
 
     from tep.cli import run_cli
@@ -116,50 +142,35 @@ def _cli(args, fmt="text"):
 
 
 def _print_help():
-    print(f"""tep {__version__} — TUI email client
+    from tep.utils import render_markdown
+    text = load_text("usage").format(version=__version__)
+    print(render_markdown(text))
 
-Интерактивный режим (пути начинаются с /):
-  tep                        запуск TUI
-  tep /1                     сразу войти в аккаунт 1
-  tep /1/Входящие            сразу войти во Входящие аккаунта 1
-  tep /0                     сразу к новым письмам
 
-Командная строка (# — IMAP UID письма; путь всегда с /):
-  tep ls                        список аккаунтов
-  tep ls /1                     список папок аккаунта 1
-  tep ls /1/Входящие            список писем в папке
-  tep ls /0                     новые письма со всех аккаунтов
-  tep cat /1/#12345             показать письмо по UID
-  tep cat /1/Входящие/0         показать первое письмо на странице
-  tep rm /1/#12345 [...]        удалить письма по UID
-  tep mv /1/#12345 /1/Архив     переместить письмо в папку
-  tep cp /1/#12345 /1/Архив     скопировать письмо в папку
-  tep mr /1/#12345 [...]        пометить как прочитанные (mark-read)
-  tep mur /1/#12345 [...]       пометить как непрочитанные (mark-unread)
-  tep mi /1/#12345 [...]        пометить как важные (mark-important)
-  tep mni /1/#12345 [...]       снять отметку важного (mark-not-important)
-  tep export /1/#12345 [имя]    сохранить письмо как .eml
-  tep export /1/#12345/* [путь] сохранить все вложения
-  tep export /1/#12345/*.pdf .  сохранить вложения по маске
-  tep search "текст"            серверный IMAP-поиск (быстро) по всем аккаунтам
-  tep search "текст" /1         серверный поиск в аккаунте 1 (все папки)
-  tep search "текст" /1/Входящие серверный поиск в конкретной папке
-  tep grep "regex"              клиентский regex-поиск по From/Subject
-  tep grep "regex" /1/Входящие  то же в конкретной папке
-  tep mkdir /1/НоваяПапка        создать папку
-  tep discover user@example.com автоопределение серверов для email
-  tep contacts-export           экспорт адресной книги (json/vcard)
-  tep contacts-import file      импорт адресной книги (json/vcard)
-  tep contacts-search "запрос"  поиск по адресной книге
-
-Глобальные опции:
-  -f, --format json|text    формат вывода (по умолчанию json)
-  --version                 версия
-  --help                    эта справка
-
-Опции команд:
-  --page N                  номер страницы (по умолчанию 1)
-  --page-size N             размер страницы (по умолчанию 10)""")
+def _cli_help(args: list[str]) -> int:
+    """CLI help command: tep help [topic]"""
+    from tep.utils import render_markdown
+    if not args:
+        _print_help()
+        return 0
+    topic = args[0]
+    if topic == "topics":
+        from tep.i18n import list_help_topics
+        topics = list_help_topics()
+        if topics:
+            print(_("Available help topics:"))
+            for t in topics:
+                print(f"  tep help {t}")
+        else:
+            print(_("No help topics available."))
+        return 0
+    text = load_text(f"help_{topic}")
+    if not text:
+        print(_("Unknown topic: {topic}").format(topic=topic), file=sys.stderr)
+        print(_("Type 'help topics' for available topics."), file=sys.stderr)
+        return 1
+    print(render_markdown(text))
+    return 0
 
 
 if __name__ == "__main__":

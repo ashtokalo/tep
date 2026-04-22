@@ -3,11 +3,12 @@
 import sys
 
 from tep.config import Config
+from tep.i18n import _
 from tep.imap_client import ImapClient
 
 
 def error(msg: str):
-    print(f"Ошибка: {msg}", file=sys.stderr)
+    print(_("Error: {msg}").format(msg=msg), file=sys.stderr)
 
 
 def account_index(config: Config, account_id: int) -> int:
@@ -55,7 +56,8 @@ def connect_all(config: Config) -> dict[int, ImapClient]:
         if not err:
             connections[aid] = client
         else:
-            print(f"Ошибка подключения к {acc.get('name', '?')}: {err}",
+            print(_("Connection error to {name}: {err}").format(
+                      name=acc.get("name", "?"), err=err),
                   file=sys.stderr)
     return connections
 
@@ -64,14 +66,14 @@ def resolve_path(config: Config, connections: dict, path_str: str):
     if not path_str:
         return None, None, None
     if not path_str.startswith("/"):
-        error(f"Путь должен начинаться с /: {path_str}")
+        error(_("Path must start with /: {path}").format(path=path_str))
         return None, None, None
     parts = path_str.lstrip("/").split("/", 2)
     if not parts or not parts[0]:
         return None, None, None
     account_id = resolve_account(config, parts[0])
     if account_id is None:
-        error(f"Аккаунт не найден: {parts[0]}")
+        error(_("Account not found: {name}").format(name=parts[0]))
         return None, None, None
     if len(parts) < 2:
         return account_id, None, None
@@ -80,7 +82,7 @@ def resolve_path(config: Config, connections: dict, path_str: str):
         return account_id, None, uid
     folder_raw = resolve_folder(config, connections, account_id, parts[1])
     if folder_raw is None:
-        error(f"Папка не найдена: {parts[1]}")
+        error(_("Folder not found: {name}").format(name=parts[1]))
         return None, None, None
     if len(parts) < 3:
         return account_id, folder_raw, None
@@ -132,20 +134,20 @@ def resolve_uid_path(config, connections, path):
     if folder_raw is None and identifier:
         client = connections.get(account_id)
         if not client:
-            error("Нет подключения")
+            error(_("No connection"))
             return None
         folder_raw = find_message_folder(client, identifier)
         if not folder_raw:
-            error(f"Письмо #{identifier} не найдено")
+            error(_("Message #{uid} not found").format(uid=identifier))
             return None
         return account_id, folder_raw, identifier
     if folder_raw and identifier:
         uid = resolve_message(connections, account_id, folder_raw, identifier, 1, 10)
         if not uid:
-            error(f"Письмо не найдено: {identifier}")
+            error(_("Message not found: {id}").format(id=identifier))
             return None
         return account_id, folder_raw, uid
-    error("Укажите письмо: аккаунт/#UID или аккаунт/папка/номер")
+    error(_("Specify message: account/#UID or account/folder/index"))
     return None
 
 

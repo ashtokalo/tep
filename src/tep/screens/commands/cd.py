@@ -2,7 +2,7 @@
 
 Usage: cd /           — main screen (accounts)
        cd /1          — account 1 folders
-       cd /1/Входящие — folder
+       cd /1/Inbox    — folder
        cd ..          — up one level
        cd ../spam     — up one, then enter 'spam'
 """

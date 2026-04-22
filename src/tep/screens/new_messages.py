@@ -3,6 +3,7 @@
 import math
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import (
     PAGE_SIZE,
     format_message_row,
@@ -28,10 +29,10 @@ class NewMessagesScreen(Screen):
         self._loaded = False
 
     def get_breadcrumb(self) -> list[str]:
-        return ["Новые письма"]
+        return [_("New messages")]
 
     def _load(self):
-        render_status("Загрузка новых писем...")
+        render_status(_("Loading new messages..."))
         self._messages = []
         for acc in self.config.accounts:
             aid = acc.get("id", 0)
@@ -68,7 +69,7 @@ class NewMessagesScreen(Screen):
             ))
 
         if not rows:
-            writeln("(нет новых писем)")
+            writeln(_("(no new messages)"))
         else:
             render_message_list(rows)
 
@@ -86,10 +87,10 @@ class NewMessagesScreen(Screen):
                 from tep.screens.reader import ReaderScreen
                 return ScreenResult.push(ReaderScreen(
                     self.config, self.connections,
-                    account_id, folder_raw, "Входящие",
+                    account_id, folder_raw, _("Inbox"),
                     msg, None, abs_idx,
                 ))
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  h-помощь"
+        return _("q:back j/k:scroll h:help")

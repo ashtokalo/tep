@@ -108,7 +108,7 @@ class TestBuildForward(unittest.TestCase):
         r = build_forward(msg)
         self.assertEqual(r["to"], "")
         self.assertEqual(r["subject"], "Fwd: Hello")
-        self.assertIn("Пересланное сообщение", r["body"])
+        self.assertIn("Forwarded message", r["body"])
         self.assertIn("sender@test.com", r["body"])
         self.assertIn("Original text", r["body"])
 

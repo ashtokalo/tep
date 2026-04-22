@@ -10,6 +10,7 @@ import os
 import tempfile
 
 from tep.config import Config
+from tep.i18n import _
 
 
 import re
@@ -74,7 +75,7 @@ def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
 
         if not value.strip():
             if required:
-                writeln(red("Поле обязательно. Введите email получателя."))
+                writeln(red(_("Field is required. Enter recipient email.")))
                 continue
             return ""
 
@@ -82,7 +83,7 @@ def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
         if ok:
             return value
 
-        writeln(red(f"Неверный формат: {', '.join(bad)}"))
+        writeln(red(_("Invalid format: {addrs}").format(addrs=", ".join(bad))))
         # Re-show input with current value for editing
         continue
 
@@ -106,24 +107,24 @@ def _resolve_encrypt_keys(recipients: list[str]) -> str:
     if not missing:
         return "ok"
 
-    writeln(red(f"Нет публичного ключа для: {', '.join(missing)}"))
-    if confirm("Поискать на keyserver? (y/n)"):
+    writeln(red(_("No public key for: {addrs}").format(addrs=", ".join(missing))))
+    if confirm(_("Search on keyserver? (y/n)")):
         still_missing = []
         for email in missing:
-            writeln(f"Поиск ключа для {email}...")
+            writeln(_("Searching key for {email}...").format(email=email))
             found, msg = recv_from_keyserver(email)
             if found:
-                writeln(green(f"  Ключ найден и импортирован."))
+                writeln(green("  " + _("Key found and imported.")))
             else:
-                writeln(yellow(f"  Ключ не найден."))
+                writeln(yellow("  " + _("Key not found.")))
                 still_missing.append(email)
         missing = still_missing
 
     if not missing:
         return "ok"
 
-    writeln(red(f"Не найден ключ для: {', '.join(missing)}"))
-    if confirm("Отправить без шифрования? (y/n)"):
+    writeln(red(_("Key not found for: {addrs}").format(addrs=", ".join(missing))))
+    if confirm(_("Send without encryption? (y/n)")):
         return "no_encrypt"
     return "cancel"
 
@@ -167,7 +168,7 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
         body_text = body
     else:
         # Step 1: input headers
-        writeln(bold("--- Новое письмо ---"))
+        writeln(bold("--- " + _("New message") + " ---"))
         fields = _input_fields(to, cc, bcc, subject)
         if fields is None:
             return None
@@ -202,19 +203,19 @@ def _input_fields(to: str = "", cc: str = "", bcc: str = "",
     (to/cc/bcc as list[str], subject as str) or None on cancel."""
     from tep.input import read_input_cooked
 
-    to = _input_emails("Кому: ", to, required=True)
+    to = _input_emails(_("To: "), to, required=True)
     if to is None:
         return None
 
-    cc = _input_emails("Копия: ", cc, required=False)
+    cc = _input_emails(_("Cc: "), cc, required=False)
     if cc is None:
         return None
 
-    bcc = _input_emails("Скрытая копия: ", bcc, required=False)
+    bcc = _input_emails(_("Bcc: "), bcc, required=False)
     if bcc is None:
         return None
 
-    subj_input = read_input_cooked("Тема: ", subject if subject else None)
+    subj_input = read_input_cooked(_("Subject: "), subject if subject else None)
     if subj_input is None:
         return None
     if subj_input:
@@ -260,22 +261,22 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
 
     while True:
         writeln("")
-        writeln(bold("--- Предпросмотр ---"))
-        writeln(f"{bold('Кому:')} {', '.join(to_addrs)}")
+        writeln(bold("--- " + _("Preview") + " ---"))
+        writeln(f"{bold(_('To:'))} {', '.join(to_addrs)}")
         if cc_addrs:
-            writeln(f"{bold('Копия:')} {', '.join(cc_addrs)}")
+            writeln(f"{bold(_('Cc:'))} {', '.join(cc_addrs)}")
         if bcc_addrs:
-            writeln(f"{bold('Скрытая:')} {', '.join(bcc_addrs)}")
-        writeln(f"{bold('Тема:')} {subject}")
+            writeln(f"{bold(_('Bcc:'))} {', '.join(bcc_addrs)}")
+        writeln(f"{bold(_('Subject:'))} {subject}")
         flags = []
         if priority:
-            flags.append(yellow("Важно"))
+            flags.append(yellow(_("Important")))
         if read_receipt:
-            flags.append("Подтверждение")
+            flags.append(_("Read receipt"))
         if flags:
-            writeln(f"{bold('Флаги:')} {', '.join(flags)}")
+            writeln(f"{bold(_('Flags:'))} {', '.join(flags)}")
         if attachments:
-            writeln(f"{bold('Вложения:')} {len(attachments)}")
+            writeln(f"{bold(_('Attachments:'))} {len(attachments)}")
             for fn, data in attachments:
                 writeln(f"  {fn} ({format_size(len(data))})")
         writeln("")
@@ -283,36 +284,38 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
         for line in lines[:5]:
             writeln(dim(f"  {line}"))
         if len(lines) > 5:
-            writeln(dim(f"  ... ещё {len(lines) - 5} строк"))
+            writeln(dim("  " + _("... {count} more lines").format(count=len(lines) - 5)))
         writeln("")
 
         # Build menu
         idx = 0
         items = []
 
-        items.append("Отправить"); send_idx = idx; idx += 1
-        items.append("Редактировать текст"); edit_idx = idx; idx += 1
-        items.append("Редактировать поля"); edit_fields_idx = idx; idx += 1
-        items.append("Добавить вложение"); add_att_idx = idx; idx += 1
+        _yes = green(_("yes"))
+        _no = _("no")
+        items.append(_("Send")); send_idx = idx; idx += 1
+        items.append(_("Edit text")); edit_idx = idx; idx += 1
+        items.append(_("Edit fields")); edit_fields_idx = idx; idx += 1
+        items.append(_("Add attachment")); add_att_idx = idx; idx += 1
         if attachments:
-            items.append("Удалить вложение"); rm_att_idx = idx; idx += 1
+            items.append(_("Remove attachment")); rm_att_idx = idx; idx += 1
         else:
             rm_att_idx = -1
-        items.append(f"Важно: {green('да') if priority else 'нет'}"); prio_idx = idx; idx += 1
-        items.append(f"Подтверждение: {green('да') if read_receipt else 'нет'}"); rcpt_idx = idx; idx += 1
+        items.append(_("Important: {val}").format(val=_yes if priority else _no)); prio_idx = idx; idx += 1
+        items.append(_("Read receipt: {val}").format(val=_yes if read_receipt else _no)); rcpt_idx = idx; idx += 1
         sign_idx = encrypt_idx = attach_key_idx = -1
         if gpg_key:
-            items.append(f"Подписать GPG: {green('да') if gpg_sign else 'нет'}")
+            items.append(_("Sign GPG: {val}").format(val=_yes if gpg_sign else _no))
             sign_idx = idx; idx += 1
-            items.append(f"Шифровать GPG: {green('да') if gpg_encrypt else 'нет'}")
+            items.append(_("Encrypt GPG: {val}").format(val=_yes if gpg_encrypt else _no))
             encrypt_idx = idx; idx += 1
-            items.append(f"Вложить открытый ключ: {green('да') if gpg_attach_key else 'нет'}")
+            items.append(_("Attach public key: {val}").format(val=_yes if gpg_attach_key else _no))
             attach_key_idx = idx; idx += 1
-        items.append("Сохранить" if is_draft else "Сохранить в черновики")
+        items.append(_("Save") if is_draft else _("Save as draft"))
         draft_idx = idx; idx += 1
 
         render_list_items(items)
-        render_hint("q-отмена")
+        render_hint(_("q:cancel"))
 
         key = read_key()
 
@@ -366,20 +369,20 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
 
         if choice == add_att_idx:
             from tep.input import read_input_cooked
-            path = read_input_cooked("Путь к файлу: ")
+            path = read_input_cooked(_("File path: "))
             if path:
                 path = os.path.expanduser(path.strip())
                 if os.path.isfile(path):
                     with open(path, "rb") as f:
                         data = f.read()
                     attachments.append((os.path.basename(path), data))
-                    writeln(f"Добавлено: {os.path.basename(path)} ({format_size(len(data))})")
+                    writeln(_("Added: {name} ({size})").format(name=os.path.basename(path), size=format_size(len(data))))
                 else:
-                    writeln(red(f"Файл не найден: {path}"))
+                    writeln(red(_("File not found: {path}").format(path=path)))
             continue
 
         if choice == rm_att_idx and attachments:
-            writeln("Удалить вложение:")
+            writeln(_("Remove attachment:"))
             for i, (fn, data) in enumerate(attachments):
                 writeln(f"[{i}] {fn} ({format_size(len(data))})")
             rm_key = read_key()
@@ -387,7 +390,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                 ri = int(rm_key)
                 if 0 <= ri < len(attachments):
                     removed = attachments.pop(ri)
-                    writeln(f"Удалено: {removed[0]}")
+                    writeln(_("Removed: {name}").format(name=removed[0]))
             continue
 
         if choice == prio_idx:
@@ -513,7 +516,7 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
             msg.attach(part)
 
     if not imap_client:
-        return "Нет подключения к IMAP"
+        return _("No IMAP connection")
 
     return imap_client.append_to_drafts(msg.as_bytes(),
                                          flagged=bool(result.get("priority")))
@@ -581,9 +584,9 @@ def build_forward(parsed_message) -> dict:
         subject = f"Fwd: {subject}"
 
     body = (
-        f"\n\n---------- Пересланное сообщение ----------\n"
-        f"От: {p.from_addr}\nДата: {format_date_full(p.date)}\n"
-        f"Тема: {p.subject}\nКому: {p.to_addr}\n\n"
+        "\n\n---------- " + _("Forwarded message") + " ----------\n"
+        + _("From:") + f" {p.from_addr}\n" + _("Date:") + f" {format_date_full(p.date)}\n"
+        + _("Subject:") + f" {p.subject}\n" + _("To:") + f" {p.to_addr}\n\n"
         f"{p.text_body or ''}"
     )
 

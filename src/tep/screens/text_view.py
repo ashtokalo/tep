@@ -1,6 +1,7 @@
 """Scrollable text viewer for converted attachments."""
 
 from tep.display import render_hint, writeln
+from tep.i18n import _
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import dim, get_terminal_height, get_terminal_width
 
@@ -55,7 +56,7 @@ class TextViewScreen(Screen):
             lines_shown += 1
         remaining = len(self._lines) - self._scroll_offset - lines_shown
         if remaining > 0:
-            writeln(dim(f"-- ещё {remaining} строк (j/↓/Space) --"))
+            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(count=remaining)))
         render_hint(self.get_hint())
 
     def handle_key(self, key: str) -> ScreenResult:
@@ -71,4 +72,4 @@ class TextViewScreen(Screen):
         self._scroll_offset = max(0, self._scroll_offset - count)
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать"
+        return _("q:back j/k:scroll")

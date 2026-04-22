@@ -4,6 +4,7 @@ import math
 import re
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import (
     PAGE_SIZE,
     format_message_row,
@@ -95,13 +96,13 @@ class SearchResultsScreen(Screen):
         label = "search" if self.imap_only else "grep"
         crumb = f'{label}: {self.query}'
         if self.parent_messages is not None:
-            crumb += f' (из {len(self.parent_messages)})'
+            crumb += ' ' + _("(from {count})").format(count=len(self.parent_messages))
         return [self._account_name, crumb]
 
     def _search(self):
         from tep.input import check_cancel
 
-        render_status(f'Поиск "{self.query}"... (Esc/q — отмена)')
+        render_status(_('Searching "{query}"... (Esc/q to cancel)').format(query=self.query))
         client = self._get_client()
         if not client:
             self._loaded = True
@@ -136,7 +137,7 @@ class SearchResultsScreen(Screen):
                     break
 
                 found = len(self._results)
-                render_status(f'Поиск в {folder_name}... (найдено: {found}, Esc/q — отмена)')
+                render_status(_('Searching {folder}... (found: {count}, Esc/q to cancel)').format(folder=folder_name, count=found))
                 if self.imap_only:
                     uids = client.search_text(folder_raw, self.query)
                 else:
@@ -182,7 +183,7 @@ class SearchResultsScreen(Screen):
             for folder_raw, msgs in by_folder.items():
                 if check_cancel():
                     break
-                render_status(f'Поиск в {folder_raw}... (Esc/q — отмена)')
+                render_status(_('Searching {folder}... (Esc/q to cancel)').format(folder=folder_raw))
                 constraint = [m.uid.encode() if isinstance(m.uid, str) else m.uid
                               for m in msgs]
                 matched_uids = client.search_text(folder_raw, self.query,
@@ -217,15 +218,15 @@ class SearchResultsScreen(Screen):
                 error=msg.error,
             ))
 
-        status = f'Найдено: {len(self._results)}'
+        status = _('Found: {count}').format(count=len(self._results))
         if getattr(self, '_cancelled', False):
-            status += yellow(' (поиск прерван)')
+            status += yellow(' ' + _('(search cancelled)'))
 
         if not rows:
             if getattr(self, '_cancelled', False):
-                writeln(yellow(f'Поиск прерван. Найдено: {len(self._results)}'))
+                writeln(yellow(_('Search cancelled. Found: {count}').format(count=len(self._results))))
             else:
-                writeln(f'Ничего не найдено по запросу "{self.query}"')
+                writeln(_('Nothing found for "{query}"').format(query=self.query))
         else:
             writeln(dim(status))
             render_message_list(rows)
@@ -244,7 +245,7 @@ class SearchResultsScreen(Screen):
                 return ScreenResult.push(ReaderScreen(
                     self.config, self.connections,
                     self.account_id, folder_raw,
-                    f'поиск: {self.query}',
+                    _('search: {query}').format(query=self.query),
                     msg, None, start + idx,
                 ))
         return ScreenResult.none()
@@ -263,4 +264,4 @@ class SearchResultsScreen(Screen):
             self.page = max(0, self.total_pages - 1)
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  d-удалить  m-переместить  u-непроч  i-важно  x-экспорт  s-новый поиск  g-regex  h-помощь"
+        return _("q:back j/k:scroll d:del m:move u:unread i:flag x:export s:search g:regex h:help")

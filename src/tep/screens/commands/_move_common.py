@@ -1,6 +1,7 @@
 """Shared logic for move/copy commands."""
 
 from tep.display import writeln
+from tep.i18n import _
 from tep.screens.base import ScreenResult
 from tep.utils import red
 
@@ -25,7 +26,7 @@ def run_move_or_copy(ctx, cmd: str, args: str, copy_only: bool) -> ScreenResult:
         target_path = remaining.strip()
 
     if not refs:
-        writeln(red("Укажите письма"))
+        writeln(red(_("Specify messages")))
         return ScreenResult.none()
 
     if target_path:
@@ -68,7 +69,7 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
     for src_aid, account_refs in by_src_account.items():
         src_client = ctx.get_client(src_aid)
         if not src_client:
-            writeln(red(f"Нет подключения к аккаунту-источнику"))
+            writeln(red(_("No connection to source account")))
             total_errors += len(account_refs)
             continue
 
@@ -83,7 +84,7 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
             # Cross-account
             dst_client = ctx.get_client(account_id)
             if not dst_client:
-                writeln(red("Нет подключения к целевому аккаунту"))
+                writeln(red(_("No connection to target account")))
                 total_errors += len(account_refs)
                 continue
             from tep.screens.actions import move_or_copy_cross_account
@@ -93,9 +94,9 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
         total_done += done
         total_errors += errors
 
-    verb = "Скопировано" if copy_only else "Перемещено"
-    writeln(f"{verb} в {folder_name}: {total_done}" +
-            (f", ошибок: {total_errors}" if total_errors else ""))
+    verb = _("Copied") if copy_only else _("Moved")
+    writeln(_("{verb} to {folder}: {count}").format(verb=verb, folder=folder_name, count=total_done) +
+            (_(", errors: {count}").format(count=total_errors) if total_errors else ""))
 
     # Notify screen
     screen = ctx.screen
@@ -128,7 +129,7 @@ def _show_picker(ctx, refs, cmd, args, copy_only):
         if client:
             folders = client.get_folders()
     if not folders:
-        writeln(red("Не удалось получить список папок"))
+        writeln(red(_("Failed to get folder list")))
         return ScreenResult.none()
 
     # Build original command with full paths for continuation
@@ -150,16 +151,16 @@ def _rename_folder(ctx, tokens: list[str]) -> ScreenResult:
     src_path = tokens[0]
     parts = src_path.lstrip("/").split("/", 1)
     if len(parts) < 2:
-        writeln(red(f"Неверный путь: {src_path}"))
+        writeln(red(_("Invalid path: {path}").format(path=src_path)))
         return ScreenResult.none()
 
     try:
         acc_idx = int(parts[0])
     except ValueError:
-        writeln(red(f"Неверный аккаунт: {parts[0]}"))
+        writeln(red(_("Invalid account: {value}").format(value=parts[0])))
         return ScreenResult.none()
     if acc_idx < 1 or acc_idx > len(ctx.config.accounts):
-        writeln(red(f"Аккаунт не найден: {acc_idx}"))
+        writeln(red(_("Account not found: {id}").format(id=acc_idx)))
         return ScreenResult.none()
 
     account_id = ctx.config.accounts[acc_idx - 1].get("id", 0)
@@ -167,17 +168,17 @@ def _rename_folder(ctx, tokens: list[str]) -> ScreenResult:
 
     client = ctx.get_client(account_id)
     if not client:
-        writeln(red("Нет подключения"))
+        writeln(red(_("No connection")))
         return ScreenResult.none()
 
     from tep.services.resolve import resolve_folder
     old_raw = resolve_folder(client, folder_name)
     if not old_raw:
-        writeln(red(f"Папка не найдена: {folder_name}"))
+        writeln(red(_("Folder not found: {name}").format(name=folder_name)))
         return ScreenResult.none()
 
     if len(tokens) < 2:
-        writeln(red("Укажите новое имя: move /1/Старая /1/Новая"))
+        writeln(red(_("Specify new name: move /1/OldName /1/NewName")))
         return ScreenResult.none()
 
     new_name = tokens[1]
@@ -186,7 +187,7 @@ def _rename_folder(ctx, tokens: list[str]) -> ScreenResult:
     if new_name.startswith("/"):
         new_parts = new_name.lstrip("/").split("/", 1)
         if len(new_parts) < 2:
-            writeln(red("Укажите имя папки"))
+            writeln(red(_("Specify folder name")))
             return ScreenResult.none()
         new_name = new_parts[1]
 
@@ -199,7 +200,7 @@ def _rename_folder(ctx, tokens: list[str]) -> ScreenResult:
     if err:
         writeln(red(err))
     else:
-        writeln(green(f"Папка переименована: {folder_name} → {new_name}"))
+        writeln(green(_("Folder renamed: {old} -> {new}").format(old=folder_name, new=new_name)))
         ctx.invalidate_folders(account_id)
 
     return ScreenResult.none()

@@ -8,15 +8,16 @@ Cross-account: tep mv /1/#12345 /2/INBOX (fetch+APPEND+delete)
 import json
 
 from tep.cli._helpers import error, resolve_account, resolve_folder, resolve_uid_path
+from tep.i18n import _
 
 
 def run(config, connections, positional, output):
     if len(positional) < 2:
-        error("Использование: tep mv /аккаунт/#UID /аккаунт/папка\n"
-              "            или tep mv /аккаунт/СтараяПапка /аккаунт/НоваяПапка")
+        error(_("Usage: tep mv /account/#UID /account/folder\n"
+              "            or tep mv /account/OldFolder /account/NewFolder"))
         return 1
     if len(positional) % 2 != 0:
-        error("Каждому источнику должен соответствовать путь назначения")
+        error(_("Each source must have a destination path"))
         return 1
 
     moved = 0
@@ -40,7 +41,7 @@ def run(config, connections, positional, output):
         print(json.dumps({"moved": moved, "errors": errors},
                           ensure_ascii=False))
     else:
-        print(f"Перемещено: {moved}" + (f", ошибок: {errors}" if errors else ""))
+        print(_("Moved: {count}").format(count=moved) + (", " + _("errors: {count}").format(count=errors) if errors else ""))
     return 1 if errors and not moved else 0
 
 
@@ -51,24 +52,24 @@ def _move_message(config, connections, src, dst) -> tuple[int, int]:
     src_account_id, src_folder, uid = resolved
 
     if not dst.startswith("/"):
-        error(f"Путь должен начинаться с /: {dst}")
+        error(_("Path must start with /: {path}").format(path=dst))
         return 0, 1
     dst_parts = dst.lstrip("/").split("/", 1)
     if len(dst_parts) != 2 or not dst_parts[0]:
-        error(f"Неверный формат назначения: {dst}")
+        error(_("Invalid destination format: {path}").format(path=dst))
         return 0, 1
     dst_account_id = resolve_account(config, dst_parts[0])
     if dst_account_id is None:
-        error(f"Аккаунт не найден: {dst_parts[0]}")
+        error(_("Account not found: {name}").format(name=dst_parts[0]))
         return 0, 1
     target_folder = resolve_folder(config, connections, dst_account_id, dst_parts[1])
     if target_folder is None:
-        error(f"Папка не найдена: {dst_parts[1]}")
+        error(_("Folder not found: {name}").format(name=dst_parts[1]))
         return 0, 1
 
     src_client = connections.get(src_account_id)
     if not src_client:
-        error("Нет подключения к аккаунту-источнику")
+        error(_("No connection to source account"))
         return 0, 1
 
     if src_account_id == dst_account_id:
@@ -76,7 +77,7 @@ def _move_message(config, connections, src, dst) -> tuple[int, int]:
     else:
         dst_client = connections.get(dst_account_id)
         if not dst_client:
-            error("Нет подключения к целевому аккаунту")
+            error(_("No connection to target account"))
             return 0, 1
         from tep.screens._helpers import cross_account_copy
         err = cross_account_copy(src_client, src_folder, uid,
@@ -85,37 +86,37 @@ def _move_message(config, connections, src, dst) -> tuple[int, int]:
             src_client.delete_message(src_folder, uid)
 
     if err:
-        error(f"Ошибка перемещения #{uid}: {err}")
+        error(_("Move error #{uid}: {err}").format(uid=uid, err=err))
         return 0, 1
     return 1, 0
 
 
 def _rename_folder(config, connections, src, dst) -> tuple[int, int]:
     if not src.startswith("/"):
-        error(f"Путь должен начинаться с /: {src}")
+        error(_("Path must start with /: {path}").format(path=src))
         return 0, 1
     parts = src.lstrip("/").split("/", 1)
     if len(parts) < 2:
-        error(f"Укажите папку: {src}")
+        error(_("Specify folder: {path}").format(path=src))
         return 0, 1
     account_id = resolve_account(config, parts[0])
     if account_id is None:
-        error(f"Аккаунт не найден: {parts[0]}")
+        error(_("Account not found: {name}").format(name=parts[0]))
         return 0, 1
     client = connections.get(account_id)
     if not client:
-        error("Нет подключения")
+        error(_("No connection"))
         return 0, 1
     old_raw = resolve_folder(config, connections, account_id, parts[1])
     if not old_raw:
-        error(f"Папка не найдена: {parts[1]}")
+        error(_("Folder not found: {name}").format(name=parts[1]))
         return 0, 1
 
     # Parse new name
     if dst.startswith("/"):
         dst_parts = dst.lstrip("/").split("/", 1)
         if len(dst_parts) < 2:
-            error(f"Укажите имя папки: {dst}")
+            error(_("Specify folder name: {path}").format(path=dst))
             return 0, 1
         new_name = dst_parts[1]
     else:
@@ -127,6 +128,6 @@ def _rename_folder(config, connections, src, dst) -> tuple[int, int]:
 
     err = client.rename_folder(old_raw, new_name)
     if err:
-        error(f"Ошибка переименования: {err}")
+        error(_("Rename error: {err}").format(err=err))
         return 0, 1
     return 1, 0

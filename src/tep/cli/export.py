@@ -4,13 +4,14 @@ import fnmatch
 import os
 
 from tep.cli._helpers import error, resolve_uid_path
+from tep.i18n import _
 from tep.mime_handler import parse_message
 
 
 def run(config, connections, positional):
     if not positional:
-        error("Использование: tep export /аккаунт/папка/#UID [имя]\n"
-              "             или tep export /аккаунт/папка/#UID/маска [путь]")
+        error(_("Usage: tep export /account/folder/#UID [name]\n"
+              "             or tep export /account/folder/#UID/mask [path]"))
         return 1
     path = positional[0]
     dest = positional[1] if len(positional) > 1 else ""
@@ -26,11 +27,11 @@ def run(config, connections, positional):
     account_id, folder_raw, uid = resolved
     client = connections.get(account_id)
     if not client:
-        error("Нет подключения")
+        error(_("No connection"))
         return 1
     msg = client.fetch_message(folder_raw, uid)
     if not msg:
-        error(f"Не удалось загрузить письмо #{uid}")
+        error(_("Failed to load message #{uid}").format(uid=uid))
         return 1
     if att_mask:
         parsed = parse_message(msg)
@@ -42,10 +43,10 @@ def run(config, connections, positional):
                 filepath = os.path.join(save_dir, att.filename)
                 with open(filepath, "wb") as f:
                     f.write(att.data)
-                print(f"Сохранено: {filepath} ({len(att.data)} байт)")
+                print(_("Saved: {path} ({size} bytes)").format(path=filepath, size=len(att.data)))
                 saved += 1
         if not saved:
-            error(f"Нет вложений, подходящих под маску: {att_mask}")
+            error(_("No attachments matching mask: {mask}").format(mask=att_mask))
             return 1
         return 0
     else:
@@ -57,5 +58,5 @@ def run(config, connections, positional):
             dest += ".eml"
         with open(dest, "wb") as f:
             f.write(msg.as_bytes())
-        print(f"Сохранено: {dest} ({len(msg.as_bytes())} байт)")
+        print(_("Saved: {path} ({size} bytes)").format(path=dest, size=len(msg.as_bytes())))
         return 0

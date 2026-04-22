@@ -5,6 +5,7 @@ import math
 import time
 
 from tep.config import Config
+from tep.i18n import _
 from tep.display import (
     PAGE_SIZE,
     format_message_row,
@@ -269,7 +270,7 @@ class MessagesScreen(Screen):
             ))
 
         if not rows:
-            writeln("(нет писем)")
+            writeln(_("(no messages)"))
         else:
             render_message_list(rows)
 
@@ -300,4 +301,4 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return "q-назад  j/k-листать  b/e-начало/конец  r-ответить  u-непроч  i-важно  x-экспорт  s-поиск  g-regex  h-помощь"
+        return _("q:back j/k:scroll b/e:top/end r:reply u:unread i:flag x:export s:search g:regex h:help")

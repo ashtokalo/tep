@@ -5,6 +5,7 @@ import json
 from tep.cli._helpers import (
     error, account_path, folder_path, message_path, resolve_path,
 )
+from tep.i18n import _
 
 
 def run(config, connections, positional, page, page_size, output, preview=False):
@@ -36,14 +37,14 @@ def _ls_accounts(config, connections, output):
         })
     # Add /0 pseudo-account for new messages
     total_unseen = sum(a["unseen"] for a in items)
-    all_items = [{"path": "/0", "index": 0, "name": "Новые письма",
+    all_items = [{"path": "/0", "index": 0, "name": _("New messages"),
                   "unseen": total_unseen}] + items
 
     if output == "json":
         print(json.dumps(all_items, ensure_ascii=False, indent=2))
     else:
         for a in all_items:
-            unseen_s = f" - {a['unseen']} новых" if a["unseen"] else ""
+            unseen_s = (" - " + str(a["unseen"]) + " " + _("new")) if a["unseen"] else ""
             print(f"{a['path']} {a['name']}{unseen_s}")
     return 0
 
@@ -51,7 +52,7 @@ def _ls_accounts(config, connections, output):
 def _ls_folders(config, connections, account_id, output):
     client = connections.get(account_id)
     if not client:
-        error("Нет подключения к аккаунту")
+        error(_("No connection to account"))
         return 1
     folders = client.get_folders()
     acc_path = account_path(config, account_id)
@@ -69,7 +70,7 @@ def _ls_folders(config, connections, account_id, output):
         print(json.dumps(items, ensure_ascii=False, indent=2))
     else:
         for f in items:
-            unseen_s = f" - {f['unseen']} новых" if f["unseen"] else ""
+            unseen_s = (" - " + str(f["unseen"]) + " " + _("new")) if f["unseen"] else ""
             print(f"{f['path']}{unseen_s}")
     return 0
 
@@ -78,7 +79,7 @@ def _ls_messages(config, connections, account_id, folder_raw, page, page_size, o
                  preview=False):
     client = connections.get(account_id)
     if not client:
-        error("Нет подключения")
+        error(_("No connection"))
         return 1
     uids = client.get_message_uids(folder_raw)
     total = len(uids)
@@ -90,7 +91,7 @@ def _ls_messages(config, connections, account_id, folder_raw, page, page_size, o
             print(json.dumps({"messages": [], "total": total, "page": page,
                                "total_pages": total_pages}, ensure_ascii=False))
         else:
-            print("(нет писем)")
+            print(_("(no messages)"))
         return 0
     messages = client.fetch_headers(folder_raw, page_uids)
     extra = {}
@@ -122,7 +123,7 @@ def _ls_messages(config, connections, account_id, folder_raw, page, page_size, o
                           "total_pages": total_pages}, ensure_ascii=False, indent=2))
     else:
         from tep.utils import format_date_list, sanitize
-        print(f"Страница {page} из {total_pages} (всего {total})")
+        print(_("Page {page} of {total_pages} ({total} total)").format(page=page, total_pages=total_pages, total=total))
         for i, m in enumerate(messages):
             info = extra.get(m.uid, {})
             mark = "*" if m.unread else " "
@@ -183,7 +184,7 @@ def _ls_new_messages(config, connections, page, page_size, output, preview=False
                           "total_pages": total_pages}, ensure_ascii=False, indent=2))
     else:
         from tep.utils import format_date_list, sanitize
-        print(f"Новые письма: {total} (стр. {page} из {total_pages})")
+        print(_("New messages: {total} (p. {page} of {total_pages})").format(total=total, page=page, total_pages=total_pages))
         for i, (m, aid, aname, info) in enumerate(page_msgs):
             client = connections.get(aid)
             path = message_path(config, client, aid, "INBOX", m.uid)
