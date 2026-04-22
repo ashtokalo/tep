@@ -15,6 +15,7 @@ CLI_COMMANDS = {
     "mark-not-important", "mni",
     "discover",
     "contacts-export", "contacts-import", "contacts-search", "contacts-clear",
+    "mkdir",
 }
 
 
@@ -145,6 +146,7 @@ def _print_help():
   tep search "текст" /1/Входящие серверный поиск в конкретной папке
   tep grep "regex"              клиентский regex-поиск по From/Subject
   tep grep "regex" /1/Входящие  то же в конкретной папке
+  tep mkdir /1/НоваяПапка        создать папку
   tep discover user@example.com автоопределение серверов для email
   tep contacts-export           экспорт адресной книги (json/vcard)
   tep contacts-import file      импорт адресной книги (json/vcard)

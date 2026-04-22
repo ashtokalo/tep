@@ -105,6 +105,9 @@ def run_cli(args: list[str], config: Config, fmt: str = "text"):
         elif cmd in ("mark-not-important", "mni"):
             from tep.cli.mark import run_flagged
             return run_flagged(config, connections, positional, output, flagged=False)
+        elif cmd == "mkdir":
+            from tep.cli.mkdir import run
+            return run(config, connections, positional, output)
         else:
             error(f"Неизвестная команда: {cmd}")
             return 1

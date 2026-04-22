@@ -32,7 +32,6 @@ from tep.input import (
     read_line_raw,
     wait_for_key,
 )
-from tep.screens.attachment import TextViewScreen
 from tep.screens.base import Action, Screen, ScreenResult
 from tep.screens.reader import ReaderScreen
 from tep.utils import clear_screen, dim, red, yellow
@@ -98,7 +97,7 @@ class App:
         self._pending_command = ""  # command continuation from picker
         self.connection_errors: dict[int, str] = {}  # account_id -> error message
         # Command history (persisted to ~/.cache/tep/history)
-        from tep.line_editor import InputHistory
+        from tep.input_history import InputHistory
         from tep.config import get_cache_dir
         self._cmd_history = InputHistory(str(get_cache_dir() / "history"))
         # SQLite cache
@@ -458,28 +457,16 @@ class App:
             read_key()
             return
 
-        # cd — navigate to path
-        if resolved == "cd" and cmd_args:
-            self._handle_cd(cmd_args)
-            return
-
-        # Compose — global if no args, delegated to screen if has args (e.g. compose 0)
-        if resolved == "compose":
-            if cmd_args:
-                result = screen.handle_command(cmd)
-                self._handle_result(result)
-            else:
-                self._handle_compose()
-            return
-
-        # Grep / search — delegate to screen, which knows the context
-        if resolved in ("grep", "search"):
-            result = screen.handle_command(cmd)
-            self._handle_result(result)
-            return
-
-        # Pass full command string to screen
+        # Pass to screen (unified command system handles everything)
         result = screen.handle_command(cmd)
+
+        # Check for cd navigation data
+        if result and isinstance(getattr(result, "data", None), dict):
+            cd_path = result.data.get("cd")
+            if cd_path:
+                self._handle_cd(cd_path)
+                return
+
         self._handle_result(result)
 
     def _render_current(self):
@@ -727,7 +714,8 @@ class App:
         """Push screens for each path component based on the current stack top."""
         from tep.screens.accounts import AccountsScreen
         from tep.screens.folders import FoldersScreen
-        from tep.screens.messages import MessagesScreen, NewMessagesScreen
+        from tep.screens.messages import MessagesScreen
+        from tep.screens.new_messages import NewMessagesScreen
 
         for part in parts:
             part = part.strip()
@@ -749,7 +737,7 @@ class App:
     def _push_account(self, name_or_idx: str) -> bool:
         """Push folders screen (or new-mail) for the named account. Returns True on success."""
         from tep.screens.folders import FoldersScreen
-        from tep.screens.messages import NewMessagesScreen
+        from tep.screens.new_messages import NewMessagesScreen
 
         name_or_idx = name_or_idx.strip()
         # Numeric index

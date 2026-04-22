@@ -1,0 +1,8 @@
+"""Command: mark-unread"""
+
+from tep.screens.commands._mark_common import mark_messages
+
+
+def run(ctx, cmd, args):
+    return mark_messages(ctx, args, field="unread", value=True,
+                         verb="непрочитано", action="batch_set_seen", seen=False)

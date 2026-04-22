@@ -105,7 +105,7 @@ class AccountsScreen(Screen):
                 self.config, self.connections, item["id"], self.cache,
             ))
         if item["type"] == "new_messages":
-            from tep.screens.messages import NewMessagesScreen
+            from tep.screens.new_messages import NewMessagesScreen
             return ScreenResult.push(NewMessagesScreen(
                 self.config, self.connections, self.cache,
             ))

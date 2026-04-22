@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 
 class ReaderScreen(Screen):
+    _is_single_message = True  # commands auto-resolve to current message
+
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, folder_raw: str, folder_name: str,
                  msg_info: MessageInfo,
@@ -262,6 +264,27 @@ class ReaderScreen(Screen):
             p.signature_status = "недействительна"
             p.signature_info = ""
 
+    def resolve_index(self, idx: int) -> str | None:
+        """Reader always resolves to current message (index 0 or any)."""
+        from tep.screens._helpers import account_index
+        ai = account_index(self.config, self.account_id)
+        return f"/{ai}/{self.folder_name}/#{self.msg_info.uid}"
+
+    def on_messages_marked(self, refs: set, field: str, value):
+        if (self.account_id, self.folder_raw, self.msg_info.uid) in refs:
+            setattr(self.msg_info, field, value)
+            self.modified = True
+
+    def on_messages_deleted(self, deleted: set):
+        if (self.account_id, self.folder_raw, self.msg_info.uid) in deleted:
+            self.modified = True
+            self._deleted = True  # flag for post-command navigation
+
+    def on_messages_moved(self, moved: set):
+        if (self.account_id, self.folder_raw, self.msg_info.uid) in moved:
+            self.modified = True
+            self._deleted = True  # same navigation as delete
+
     def get_breadcrumb(self) -> list[str]:
         return [self._account_name, self.folder_name, f"#{self.msg_info.uid}"]
 
@@ -355,266 +378,7 @@ class ReaderScreen(Screen):
             return f"export {path}"
         return cmd + " "
 
-    def handle_command(self, command: str) -> ScreenResult:
-        from tep.screens._helpers import resolve_command
-        resolved, args = resolve_command(command)
-
-        if resolved == "reply-all":
-            return self._handle_reply(reply_all=True)
-        if resolved == "move":
-            return self._handle_move(args)
-        if resolved == "copy":
-            return self._handle_copy(args)
-        if resolved == "delete":
-            return self._handle_delete()
-        if resolved == "reply":
-            return self._handle_reply(reply_all=False)
-        if resolved == "forward":
-            return self._handle_forward()
-        if resolved == "export":
-            return self._handle_save(args)
-        if resolved == "compose":
-            return self._handle_compose()
-        if resolved in ("mark-read", "mark-unread"):
-            return self._handle_set_seen(seen=(resolved == "mark-read"))
-        if resolved in ("mark-important", "mark-not-important"):
-            return self._handle_set_flagged(flagged=(resolved == "mark-important"))
-        if resolved in ("verify", "проверить"):
-            return self._handle_verify()
-        return ScreenResult.none()
-
-    def _handle_set_seen(self, seen: bool) -> ScreenResult:
-        """Mark current message as read/unread."""
-        client = self.connections.get(self.account_id)
-        if not client:
-            return ScreenResult.none()
-        if seen:
-            client.mark_seen(self.msg_info.uid)
-        else:
-            client.mark_unseen(self.msg_info.uid)
-        self.msg_info.unread = not seen
-        verb = "прочитано" if seen else "непрочитано"
-        writeln(f"Помечено как {verb}.")
-        self.modified = True
-        return ScreenResult.none()
-
-    def _handle_set_flagged(self, flagged: bool) -> ScreenResult:
-        """Mark current message as important / not important."""
-        client = self.connections.get(self.account_id)
-        if not client:
-            return ScreenResult.none()
-        if flagged:
-            client.mark_flagged(self.msg_info.uid)
-        else:
-            client.mark_unflagged(self.msg_info.uid)
-        self.msg_info.flagged = flagged
-        verb = "важное" if flagged else "неважное"
-        writeln(f"Помечено как {verb}.")
-        self.modified = True
-        return ScreenResult.none()
-
-    def _handle_verify(self) -> ScreenResult:
-        """Manually verify PGP signature."""
-        if not self._parsed:
-            return ScreenResult.none()
-
-        # If not detected as signed, try re-detection from raw message
-        if not self._parsed.pgp_signed and self._raw_msg:
-            from tep.mime_handler import _handle_pgp
-            _handle_pgp(self._raw_msg, self._parsed)
-
-        if not self._parsed.pgp_signed:
-            ct = self._raw_msg.get_content_type() if self._raw_msg else "?"
-            self._parsed.signature_status = f"нет (Content-Type: {ct})"
-            self._build_lines()
-            return ScreenResult.none()
-
-        self._verify_signature()
-        self._build_lines()
-
-        # Offer keyserver fetch if key not found
-        result = getattr(self, "_last_verify_result", None)
-        if result and result.get("error") == "no_key" and result.get("key_id"):
-            key_id = result["key_id"]
-            if confirm(f"Загрузить ключ {key_id} с keyserver? (y/n)"):
-                from tep.services.gpg import recv_from_keyserver
-                render_status("Поиск ключа...")
-                found, msg = recv_from_keyserver(key_id)
-                if found:
-                    writeln(green("Ключ загружен. Повторная проверка..."))
-                    self._verify_signature()
-                    self._build_lines()
-                else:
-                    writeln(red("Ключ не найден на keyserver."))
-
-        return ScreenResult.none()
-
-    def _handle_delete(self) -> ScreenResult:
-        subject = self._parsed.subject if self._parsed else self.msg_info.subject
-        if confirm(f'Удалить "{subject}"? (y/n)'):
-            client = self.connections.get(self.account_id)
-            if client:
-                err = client.delete_message(self.folder_raw, self.msg_info.uid)
-                if err:
-                    writeln(red(err))
-                    return ScreenResult.none()
-                writeln("Удалено.")
-                self.modified = True
-                return self._go_next_or_quit()
-        return ScreenResult.none()
-
-    def _handle_reply(self, reply_all: bool = False) -> ScreenResult:
-        if not self._parsed:
-            return ScreenResult.none()
-        from tep.services.compose import build_reply
-        r = build_reply(self._parsed, reply_all)
-        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"])
-
-    def _handle_forward(self) -> ScreenResult:
-        if not self._parsed:
-            return ScreenResult.none()
-        from tep.services.compose import build_forward
-        r = build_forward(self._parsed)
-        return self._compose_and_send(r["to"], r["cc"], r["subject"], r["body"],
-                                       attachments=r.get("attachments"))
-
-    def _handle_compose(self) -> ScreenResult:
-        return self._compose_and_send("", "", "", "\n")
-
-    def _handle_save(self, path: str = "") -> ScreenResult:
-        """Save message as .eml file. Path comes from command args."""
-        client = self.connections.get(self.account_id)
-        if not client:
-            return ScreenResult.none()
-
-        msg = client.fetch_message(self.folder_raw, self.msg_info.uid)
-        if not msg:
-            writeln(red("Не удалось загрузить письмо"))
-            return ScreenResult.none()
-
-        if not path:
-            from tep.utils import message_eml_filename
-            subject = self._parsed.subject if self._parsed else "message"
-            filename = message_eml_filename(self.msg_info.uid, subject)
-            path = os.path.expanduser(f"{self.config.downloads_dir}/{filename}")
-
-        path = os.path.expanduser(path)
-        try:
-            with open(path, "wb") as f:
-                f.write(msg.as_bytes())
-            writeln(f"Сохранено в {path}")
-        except Exception as e:
-            writeln(red(f"Ошибка: {e}"))
-
-        return ScreenResult.none()
-
-    def _handle_move(self, target_path: str = "") -> ScreenResult:
-        return self._handle_move_or_copy(target_path, copy_only=False)
-
-    def _handle_copy(self, target_path: str = "") -> ScreenResult:
-        return self._handle_move_or_copy(target_path, copy_only=True)
-
-    def _handle_move_or_copy(self, target_path: str, copy_only: bool) -> ScreenResult:
-        """Move or copy message. With path argument (/abs or ../rel) — direct,
-        otherwise — show folder picker."""
-        verb_err = "копирования" if copy_only else "перемещения"
-        target_path = target_path.strip()
-        if target_path and (target_path.startswith("/") or target_path.startswith("..")):
-            from tep.services.resolve import resolve_folder_path
-            account_id, folder_raw, folder_name = resolve_folder_path(
-                self.config, self.connections, target_path,
-                cur_account_id=self.account_id,
-                cur_folder_name=self.folder_name,
-            )
-            if account_id is None:
-                writeln(red(folder_raw))
-                return ScreenResult.none()
-            src_client = self.connections.get(self.account_id)
-            if not src_client:
-                return ScreenResult.none()
-            if account_id == self.account_id:
-                # Same account — native IMAP operation
-                if copy_only:
-                    err = src_client.copy_message(self.folder_raw, self.msg_info.uid, folder_raw)
-                else:
-                    err = src_client.move_message(self.folder_raw, self.msg_info.uid, folder_raw)
-            else:
-                # Cross-account — fetch + APPEND + delete
-                dst_client = self.connections.get(account_id)
-                if not dst_client:
-                    writeln(red("Нет подключения к целевому аккаунту"))
-                    return ScreenResult.none()
-                from tep.screens._helpers import cross_account_copy
-                err = cross_account_copy(src_client, self.folder_raw,
-                                         self.msg_info.uid, dst_client, folder_raw)
-                if not err and not copy_only:
-                    err = src_client.delete_message(self.folder_raw, self.msg_info.uid)
-            if err:
-                writeln(red(err))
-                return ScreenResult.none()
-            if copy_only:
-                writeln(f"Скопировано в {folder_name}.")
-                return ScreenResult.none()
-            writeln(f"Перемещено в {folder_name}.")
-            self.modified = True
-            return self._go_next_or_quit()
-
-        folders = None
-        # Try cache first
-        if self.cache:
-            from tep.imap_client import FolderInfo
-            cached = self.cache.get_folders(self.account_id)
-            if cached:
-                folders = [FolderInfo(f["name"], f["raw_name"], f.get("unseen", 0), f.get("total", 0))
-                           for f in cached]
-        # Fallback to IMAP
-        if not folders:
-            client = self.connections.get(self.account_id)
-            if not client:
-                return ScreenResult.none()
-            folders = client.get_folders()
-
-        from tep.screens._helpers import FolderPicker
-        verb = "copy" if copy_only else "move"
-        return ScreenResult.push(FolderPicker(
-            self.config, self.connections, self.account_id,
-            folders, copy_only=copy_only,
-            original_command=verb, cache=self.cache,
-        ))
-
-    def _compose_and_send(self, to: str, cc: str, subject: str, body: str,
-                          attachments: list[tuple[str, bytes]] | None = None,
-                          ) -> ScreenResult:
-        """Interactive compose with header input + editor + preview menu."""
-        from tep.screens._helpers import gpg_defaults, send_from_result, handle_send_result
-        from tep.services.compose import compose_interactive
-        acc = self.config.get_account(self.account_id)
-        if not acc:
-            return ScreenResult.none()
-
-        gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
-        result = compose_interactive(self.config, to, cc, subject, body,
-                                     attachments=attachments,
-                                     signature=acc.get("signature", ""),
-                                     gpg_key=gpg_key,
-                                     gpg_sign_default=gpg_sign,
-                                     gpg_attach_key_default=gpg_attach)
-        if not result:
-            return ScreenResult.none()
-
-        if result.get("draft"):
-            from tep.services.compose import save_draft
-            imap = self.connections.get(self.account_id)
-            err = save_draft(acc, imap, result)
-            if err:
-                writeln(red(err))
-            else:
-                writeln("Сохранено в черновики.")
-            return ScreenResult.none()
-
-        imap = self.connections.get(self.account_id)
-        err = send_from_result(acc, imap, result)
-        return handle_send_result(err)
+    # All command handlers in screens/commands/ — no handle_command override needed
 
     def _fetch_by_index(self, idx: int) -> MessageInfo | None:
         """Get message header by index — from cache first, IMAP as fallback."""

@@ -29,6 +29,7 @@ DEFAULT_ALIASES = {
     "search": ["найти", "find"],
     "cd": ["перейти", "go"],
     "verify": ["проверить"],
+    "mkdir": ["создать-папку"],
 }
 
 # Domain -> (imap_server, smtp_server)

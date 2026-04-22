@@ -17,21 +17,28 @@ def _decode_header(value: str | None) -> str:
     return decode_header(value)
 
 
-def _parse_folder_name(line: bytes) -> str | None:
-    """Parse folder name from IMAP LIST response line."""
+def _parse_folder_line(line: bytes) -> tuple[str | None, str]:
+    """Parse folder name and delimiter from IMAP LIST response line.
+    Returns (name, delimiter). delimiter defaults to '.' if not parsed."""
     # Format: (\\Flags) "delimiter" "name" or (\\Flags) "delimiter" name
     match = re.match(rb'\(.*?\)\s+"?(.)"?\s+("?)(.+?)\2$', line)
     if match:
+        delimiter = match.group(1).decode("ascii", errors="replace")
         name = match.group(3)
         try:
-            # Try IMAP modified UTF-7 decode
-            return name.decode("utf-7").replace("&", "+").rstrip()
+            return name.decode("utf-7").replace("&", "+").rstrip(), delimiter
         except Exception:
             try:
-                return name.decode("utf-8")
+                return name.decode("utf-8"), delimiter
             except Exception:
-                return name.decode("latin-1")
-    return None
+                return name.decode("latin-1"), delimiter
+    return None, "."
+
+
+def _parse_folder_name(line: bytes) -> str | None:
+    """Parse folder name from IMAP LIST response line."""
+    name, _ = _parse_folder_line(line)
+    return name
 
 
 class MessageInfo:
@@ -251,6 +258,7 @@ class ImapClient:
         self._port: int = 993
         self._login: str = ""
         self._password: str = ""
+        self._delimiter: str = ""  # folder hierarchy delimiter (. / |)
 
     @property
     def connected(self) -> bool:
@@ -335,9 +343,11 @@ class ImapClient:
             else:
                 line = item if isinstance(item, bytes) else item.encode()
 
-            name = _parse_folder_name(line)
+            name, delim = _parse_folder_line(line)
             if not name:
                 continue
+            if not self._delimiter:
+                self._delimiter = delim
 
             unseen, total = self.get_folder_status(name)
             display_name = _translate_folder_name(name)
@@ -386,6 +396,63 @@ class ImapClient:
             unseen, total = self.get_folder_status(f.raw_name)
             f.unseen = unseen
             f.total = total
+
+    @property
+    def delimiter(self) -> str:
+        """Folder hierarchy delimiter (e.g., '.', '/', '|').
+        Detected from LIST response during get_folders()."""
+        return self._delimiter or "."
+
+    def create_folder(self, name: str) -> str | None:
+        """Create a folder. Returns error or None."""
+        self._check_connection()
+        if not self._conn:
+            return "Нет подключения"
+        try:
+            status, _ = self._conn.create(name)
+            if status != "OK":
+                return f"Ошибка создания папки: {status}"
+            self._conn.subscribe(name)
+            return None
+        except Exception as e:
+            return f"Ошибка создания папки: {e}"
+
+    def delete_folder(self, name: str) -> str | None:
+        """Delete an empty folder. Returns error or None."""
+        self._check_connection()
+        if not self._conn:
+            return "Нет подключения"
+        try:
+            # Check if folder is empty
+            _, total = self.get_folder_status(name)
+            if total > 0:
+                return f"Папка не пуста ({total} писем)"
+            self._conn.unsubscribe(name)
+            status, _ = self._conn.delete(name)
+            if status != "OK":
+                return f"Ошибка удаления папки: {status}"
+            return None
+        except Exception as e:
+            return f"Ошибка удаления папки: {e}"
+
+    def rename_folder(self, old_name: str, new_name: str) -> str | None:
+        """Rename a folder. Returns error or None."""
+        self._check_connection()
+        if not self._conn:
+            return "Нет подключения"
+        try:
+            status, _ = self._conn.rename(old_name, new_name)
+            if status != "OK":
+                return f"Ошибка переименования: {status}"
+            # Update subscription
+            try:
+                self._conn.unsubscribe(old_name)
+                self._conn.subscribe(new_name)
+            except Exception:
+                pass
+            return None
+        except Exception as e:
+            return f"Ошибка переименования: {e}"
 
     def select_folder(self, folder_name: str) -> int:
         """Select a folder. Returns message count."""

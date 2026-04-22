@@ -8,7 +8,7 @@ from tep.cli._helpers import (
 
 
 def run(config, connections, positional, page, page_size, output, preview=False):
-    if not positional:
+    if not positional or positional[0] == "/":
         return _ls_accounts(config, connections, output)
     account_id, folder_raw, _ = resolve_path(config, connections, positional[0])
     if account_id is None:
@@ -34,11 +34,15 @@ def _ls_accounts(config, connections, output):
             "name": acc.get("name", acc.get("login", "?")),
             "unseen": unseen,
         })
+    # Add /0 pseudo-account for new messages
+    total_unseen = sum(a["unseen"] for a in items)
+    all_items = [{"path": "/0", "index": 0, "name": "Новые письма",
+                  "unseen": total_unseen}] + items
+
     if output == "json":
-        print(json.dumps(items, ensure_ascii=False, indent=2))
+        print(json.dumps(all_items, ensure_ascii=False, indent=2))
     else:
-        print(f"/0 Новые письма - {sum(a['unseen'] for a in items)}")
-        for a in items:
+        for a in all_items:
             unseen_s = f" - {a['unseen']} новых" if a["unseen"] else ""
             print(f"{a['path']} {a['name']}{unseen_s}")
     return 0

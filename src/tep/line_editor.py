@@ -27,6 +27,7 @@ from tep.input import (
     KEY_SPACE,
     read_key,
 )
+from tep.input_history import InputHistory
 
 # Additional key constants for Ctrl combos
 KEY_CTRL_A = "\x01"
@@ -40,50 +41,6 @@ KEY_DELETE = "delete"     # \033[3~
 # Ctrl+Left/Right send \033[1;5D / \033[1;5C — detected in read_key as special
 KEY_CTRL_LEFT = "ctrl_left"
 KEY_CTRL_RIGHT = "ctrl_right"
-
-
-class InputHistory:
-    """Stores command history for ↑↓ navigation. Persists to file."""
-
-    def __init__(self, path: str | None = None, max_size: int = 500):
-        self._items: list[str] = []
-        self._max = max_size
-        self._path = path
-        if path:
-            self._load()
-
-    def _load(self):
-        try:
-            from pathlib import Path
-            p = Path(self._path)
-            if p.exists():
-                lines = p.read_text(encoding="utf-8").splitlines()
-                self._items = lines[-self._max:]
-        except Exception:
-            pass
-
-    def save(self):
-        if not self._path:
-            return
-        try:
-            from pathlib import Path
-            p = Path(self._path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("\n".join(self._items[-self._max:]) + "\n",
-                        encoding="utf-8")
-        except Exception:
-            pass
-
-    def add(self, line: str):
-        if line and (not self._items or self._items[-1] != line):
-            self._items.append(line)
-            if len(self._items) > self._max:
-                self._items.pop(0)
-            self.save()
-
-    @property
-    def items(self) -> list[str]:
-        return self._items
 
 
 class LineEditor:

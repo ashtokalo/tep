@@ -66,12 +66,42 @@ class Screen:
         return ScreenResult.none()
 
     def handle_command(self, command: str) -> ScreenResult:
-        """Handle a text command from : mode. Returns a ScreenResult."""
+        """Handle a text command from : mode.
+        Dispatches to unified commands first, subclasses can override
+        for screen-specific handling."""
+        from tep.screens.commands import dispatch_command
+        result = dispatch_command(self, command)
+        if result is not None:
+            return result
         return ScreenResult.none()
 
     def get_hint(self) -> str:
         """Return hint text for the bottom line."""
         return "q-назад  j/k-листать  h-помощь"
+
+    def resolve_index(self, idx: int) -> str | None:
+        """Resolve on-screen index to a full message path (/account/folder/#uid).
+        Override in screens that display message lists."""
+        return None
+
+    def on_messages_deleted(self, deleted: set):
+        """Called after delete command removes messages.
+        deleted: set of (account_id, folder_raw, uid) tuples.
+        Override to update local state."""
+        pass
+
+    def on_messages_moved(self, moved: set):
+        """Called after move command moves messages.
+        moved: set of (account_id, folder_raw, uid) tuples.
+        Override to update local state."""
+        pass
+
+    def on_messages_marked(self, refs: set, field: str, value):
+        """Called after mark command changes a message field.
+        refs: set of (account_id, folder_raw, uid).
+        field: 'unread' or 'flagged'. value: new value.
+        Override to update local state."""
+        pass
 
     def on_bg_result(self, key: tuple, result, error: str | None) -> bool:
         """Handle a background task result. Returns True if screen changed."""

@@ -105,6 +105,15 @@ class FoldersScreen(Screen):
         """Mark as needing refresh. Keeps existing folder list until re-render."""
         self._loaded = False
 
+    def resolve_index(self, idx: int) -> str | None:
+        """Resolve page index to folder path (for delete/move commands)."""
+        page_items, _ = paginate(self._folders, self.page)
+        if 0 <= idx < len(page_items):
+            from tep.screens._helpers import account_index
+            ai = account_index(self.config, self.account_id)
+            return f"/{ai}/{page_items[idx].name}"
+        return None
+
     def get_breadcrumb(self) -> list[str]:
         return [self._account_name]
 
@@ -137,27 +146,6 @@ class FoldersScreen(Screen):
                     self.account_id, folder.raw_name, folder.name,
                     cache=self.cache,
                 ))
-        return ScreenResult.none()
-
-    def handle_command(self, command: str) -> ScreenResult:
-        parts = command.strip().split(None, 1)
-        cmd = parts[0].lower() if parts else ""
-        args = parts[1].strip() if len(parts) > 1 else ""
-
-        alias_map = {
-            "поиск-regex": "grep",
-            "найти": "search", "find": "search", "поиск": "search",
-        }
-        cmd = alias_map.get(cmd, cmd)
-
-        if cmd in ("grep", "search") and args:
-            # Search across all folders in this account
-            from tep.screens.messages import SearchResultsScreen
-            return ScreenResult.push(SearchResultsScreen(
-                self.config, self.connections,
-                self.account_id, None, self._account_name,
-                args, imap_only=(cmd == "search"),
-            ))
         return ScreenResult.none()
 
     def get_hint(self) -> str:

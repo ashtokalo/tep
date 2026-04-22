@@ -2,7 +2,46 @@
 
 All notable changes to tep are documented in this file.
 
-## [0.2.8] - 2026-04-21
+## [0.2.8] - 2026-04-22
+
+### Unified command system (`screens/commands/`)
+- All TUI commands extracted from screen classes into standalone modules
+  under `screens/commands/`. Each command in its own file, dispatched via
+  `dispatch_command()` in the base `Screen.handle_command()`.
+- Commands work with full message paths (`/1/INBOX/#12345`) instead of
+  page indices. `resolve_index()` on each screen translates indices to
+  paths before dispatch.
+- Screens notify about state changes via callbacks: `on_messages_deleted`,
+  `on_messages_moved`, `on_messages_marked`.
+- Commands: `delete`, `mark_read`, `mark_unread`, `mark_important`,
+  `mark_not_important`, `move`, `copy`, `export`, `reply`, `reply_all`,
+  `forward`, `compose`, `search` (grep+search), `verify`, `mkdir`, `cd`.
+- Shared logic in `_mark_common.py`, `_move_common.py`, `_reply_common.py`,
+  `_path.py` (message path parser).
+- Screen sizes reduced: messages.py 761→303, search_results.py 438→266,
+  reader.py 697→461. No screen overrides `handle_command` except base.
+
+### Folder management
+- **mkdir**: create folders. Relative name from folder list = top-level,
+  from message list = subfolder. Absolute path `/1/Name`. Nested via `/`.
+  IMAP delimiter auto-detected (`.`, `/`, `|`).
+- **delete** (folders): `delete /1/FolderName` or `delete 5` from folder
+  list. Checks folder is empty, confirms before deletion.
+- **move** (rename): `move /1/Old /1/New` renames folder via IMAP RENAME.
+- `imap_client`: `create_folder()`, `delete_folder()`, `rename_folder()`,
+  `delimiter` property. Auto-subscribe/unsubscribe on create/delete/rename.
+- `FoldersScreen.resolve_index()` for index-based folder operations.
+- `ctx.invalidate_folders()` clears folder cache after modifications.
+- All folder operation errors shown with `confirm("Нажмите Enter")`.
+
+### One class per file refactoring
+- `screens/messages.py` (1344 LoC, 3 classes) split into:
+  `messages.py` (MessagesScreen), `new_messages.py` (NewMessagesScreen),
+  `search_results.py` (SearchResultsScreen)
+- `screens/settings.py` (1067 LoC, 9 classes) converted to `settings/`
+  package: `main.py`, `contacts.py`, `accounts.py`, `security.py`,
+  `protocol.py` — with `__init__.py` re-exporting `SettingsScreen`
+  for backward compatibility
 
 ### Move/copy improvements
 - **Confirmation before move/copy**: folder picker no longer executes
@@ -17,6 +56,19 @@ All notable changes to tep are documented in this file.
 - **Unified FolderPicker** in `screens/_helpers.py` — replaces three
   duplicate picker classes (`_MovePicker`, `_BulkMovePicker`,
   `_SearchMovePicker`).
+
+### CLI folder operations
+- New command `tep mkdir /1/FolderName` — create IMAP folder. Supports
+  nested paths (`/1/Parent/Child`, `/` converted to IMAP delimiter).
+- `tep rm` now supports folder deletion: `tep rm /1/FolderName` (deletes
+  empty folder). Distinguishes folders from messages by absence of `#`.
+- `tep mv` now supports folder rename: `tep mv /1/Old /1/New`. Also
+  supports cross-account message move via fetch+APPEND+delete.
+
+### CLI fixes
+- `tep ls /` now works as `tep ls` (was returning empty).
+- `tep ls` JSON output now includes `/0` (Новые письма) pseudo-account
+  with aggregated unseen count (was missing from JSON, present in text).
 
 ## [0.2.7] - 2026-04-19
 
