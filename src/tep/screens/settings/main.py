@@ -27,6 +27,7 @@ class SettingsScreen(Screen):
         rows = [
             _("Account management"),
             _("Contacts"),
+            _("Data storage"),
             _("Downloads folder: {path}").format(path=self.config.downloads_dir),
             _("External editor: {editor}").format(editor=self.config.get_editor()),
             _("Message preview: {status}").format(status=preview_status),
@@ -45,12 +46,15 @@ class SettingsScreen(Screen):
             from tep.screens.settings.contacts import ContactsScreen
             return ScreenResult.push(ContactsScreen(self.cache))
         if key == "2":
-            return self._edit_downloads()
+            from tep.screens.settings.storage import StorageSettingsScreen
+            return ScreenResult.push(StorageSettingsScreen(self.config, self.cache))
         if key == "3":
-            return self._edit_editor()
+            return self._edit_downloads()
         if key == "4":
-            return self._toggle_preview()
+            return self._edit_editor()
         if key == "5":
+            return self._toggle_preview()
+        if key == "6":
             return self._select_language()
         return ScreenResult.none()
 

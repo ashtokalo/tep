@@ -17,7 +17,7 @@ CLI_COMMANDS = {
     "discover",
     "contacts-export", "contacts-import", "contacts-search", "contacts-clear",
     "mkdir",
-    "help", "version",
+    "help", "version", "cache",
 }
 
 
@@ -127,6 +127,10 @@ def _cli(args, fmt="text"):
     if args and args[0].startswith("contacts-"):
         from tep.cli.contacts import run as run_contacts
         return run_contacts(args[0], args[1:], fmt)
+
+    if args and args[0] == "cache":
+        from tep.cli.cache import run as run_cache
+        return run_cache(args[1:], fmt)
 
     config = Config()
     if not config.load():

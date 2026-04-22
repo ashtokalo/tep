@@ -96,6 +96,7 @@ _COMMANDS = {
     "mkdir": "tep.screens.commands.mkdir",
     "cd": "tep.screens.commands.cd",
     "help": "tep.screens.commands.help",
+    "cache": "tep.screens.commands.cache",
 }
 
 

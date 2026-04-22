@@ -64,6 +64,19 @@ def decrypt(token: str, salt_b64: str) -> str | None:
         return None
 
 
+def encrypt_bytes(data: bytes, salt_b64: str) -> bytes:
+    """Encrypt binary data. Returns Fernet token as bytes."""
+    return Fernet(_derive_key(salt_b64)).encrypt(data)
+
+
+def decrypt_bytes(token: bytes, salt_b64: str) -> bytes | None:
+    """Decrypt binary data. Returns None on failure."""
+    try:
+        return Fernet(_derive_key(salt_b64)).decrypt(token)
+    except (InvalidToken, ValueError, Exception):
+        return None
+
+
 def run_password_cmd(cmd: str, timeout: float = 10.0) -> str | None:
     """Resolve a password by running a shell command (mutt-style passwordeval).
     Returns stdout stripped, or None on failure."""

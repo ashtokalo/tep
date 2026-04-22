@@ -70,9 +70,11 @@ class ReaderScreen(Screen):
         uid = self.msg_info.uid
 
         # Try body cache
-        if self.cache:
+        if self.cache and self.config.cache_bodies:
+            from tep.cache import _crypto_params
+            salt, _ = _crypto_params(self.config)
             raw = self.cache.get_message_body(
-                self.account_id, self.folder_raw, uid)
+                self.account_id, self.folder_raw, uid, salt=salt)
             if raw:
                 import email
                 from tep.mime_handler import parse_raw_eml
@@ -121,11 +123,14 @@ class ReaderScreen(Screen):
         self._raw_msg = msg
 
         # Cache the raw bytes for next time
-        if self.cache:
+        if self.cache and self.config.cache_bodies:
             try:
+                from tep.cache import _crypto_params
+                salt, enc = _crypto_params(self.config)
                 self.cache.set_message_body(
                     self.account_id, self.folder_raw,
-                    self.msg_info.uid, msg.as_bytes())
+                    self.msg_info.uid, msg.as_bytes(),
+                    salt=salt, encrypt=enc)
             except Exception:
                 pass
 
@@ -390,8 +395,10 @@ class ReaderScreen(Screen):
 
         # Try cache first
         if self.cache:
+            from tep.cache import _crypto_params
+            salt, _ = _crypto_params(self.config)
             cached = self.cache.get_messages_by_uids(
-                self.account_id, self.folder_raw, [uid_str])
+                self.account_id, self.folder_raw, [uid_str], salt=salt)
             if uid_str in cached:
                 m = cached[uid_str]
                 return MessageInfo(

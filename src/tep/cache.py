@@ -23,6 +23,13 @@ def extract_addresses(*header_values: str) -> list[tuple[str, str]]:
     return results
 
 
+def _crypto_params(config) -> tuple[str, bool]:
+    """Extract (salt, encrypt) from config for cache encryption."""
+    if config and getattr(config, "cache_encrypted", False):
+        return getattr(config, "salt", ""), True
+    return "", False
+
+
 class Cache:
     def __init__(self):
         self._db_path = get_cache_dir() / "cache.db"
@@ -123,6 +130,15 @@ class Cache:
             self._conn.execute("SELECT use_count FROM contacts LIMIT 1")
         except sqlite3.OperationalError:
             self._conn.execute("ALTER TABLE contacts ADD COLUMN use_count INTEGER DEFAULT 0")
+        # Encrypted flag for message bodies and previews
+        try:
+            self._conn.execute("SELECT encrypted FROM message_bodies LIMIT 1")
+        except sqlite3.OperationalError:
+            self._conn.execute("ALTER TABLE message_bodies ADD COLUMN encrypted INTEGER DEFAULT 0")
+        try:
+            self._conn.execute("SELECT encrypted FROM messages LIMIT 1")
+        except sqlite3.OperationalError:
+            self._conn.execute("ALTER TABLE messages ADD COLUMN encrypted INTEGER DEFAULT 0")
 
     def set_folders(self, account_id: int, folders: list[dict]):
         if not self._conn:
@@ -182,43 +198,62 @@ class Cache:
 
     # --- Messages ---
 
-    def set_messages(self, account_id: int, folder: str, messages: list[dict]):
-        """Upsert per-message rows. Existing entries with the same UID are
-        replaced; entries for other UIDs are preserved (no folder-wide DELETE).
-        This way switching between pages reuses cached headers."""
+    def set_messages(self, account_id: int, folder: str, messages: list[dict],
+                     salt: str = "", encrypt: bool = False):
+        """Upsert per-message rows. If encrypt=True, preview is encrypted."""
         if not self._conn:
             return
         for m in messages:
+            preview = m.get("preview", "")
+            encrypted = 0
+            if encrypt and salt and preview:
+                try:
+                    from tep.crypto import encrypt as _enc
+                    preview = _enc(preview, salt)
+                    encrypted = 1
+                except Exception:
+                    pass
             self._conn.execute(
-                "INSERT OR REPLACE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO messages "
+                "(account_id, folder, uid, sender, subject, date, "
+                "unread, flagged, has_attachments, size, preview, encrypted) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (account_id, folder, m["uid"], m["sender"], m["subject"],
                  m["date"], int(m.get("unread", False)),
                  int(m.get("flagged", False)),
                  int(m.get("has_attachments", False)),
-                 m.get("size", 0), m.get("preview", "")),
+                 m.get("size", 0), preview, encrypted),
             )
         self._conn.commit()
 
     def get_messages_by_uids(self, account_id: int, folder: str,
-                             uids: list[str]) -> dict[str, dict]:
-        """Return {uid: row_dict} for the given UIDs. Missing UIDs are absent."""
+                             uids: list[str],
+                             salt: str = "") -> dict[str, dict]:
+        """Return {uid: row_dict} for the given UIDs. Decrypts preview if needed."""
         if not self._conn or not uids:
             return {}
         placeholders = ",".join("?" * len(uids))
         cur = self._conn.execute(
             f"SELECT uid, sender, subject, date, unread, flagged, "
-            f"has_attachments, size, preview "
+            f"has_attachments, size, preview, encrypted "
             f"FROM messages WHERE account_id=? AND folder=? "
             f"AND uid IN ({placeholders})",
             (account_id, folder, *uids),
         )
         result: dict[str, dict] = {}
         for r in cur.fetchall():
+            preview = r[8] or ""
+            if r[9] and salt and preview:  # encrypted
+                try:
+                    from tep.crypto import decrypt as _dec
+                    preview = _dec(preview, salt) or ""
+                except Exception:
+                    preview = ""
             result[r[0]] = {
                 "uid": r[0], "sender": r[1], "subject": r[2], "date": r[3],
                 "unread": bool(r[4]), "flagged": bool(r[5]),
                 "has_attachments": bool(r[6]), "size": r[7],
-                "preview": r[8] or "",
+                "preview": preview,
             }
         return result
 
@@ -253,26 +288,48 @@ class Cache:
     # --- Message bodies ---
 
     def set_message_body(self, account_id: int, folder: str, uid: str,
-                         raw_bytes: bytes):
+                         raw_bytes: bytes, salt: str = "",
+                         encrypt: bool = False):
         if not self._conn:
             return
+        data = raw_bytes
+        encrypted = 0
+        if encrypt and salt:
+            try:
+                from tep.crypto import encrypt_bytes
+                data = encrypt_bytes(raw_bytes, salt)
+                encrypted = 1
+            except Exception:
+                pass  # store unencrypted on failure
         self._conn.execute(
-            "INSERT OR REPLACE INTO message_bodies VALUES (?,?,?,?)",
-            (account_id, folder, uid, raw_bytes),
+            "INSERT OR REPLACE INTO message_bodies "
+            "(account_id, folder, uid, raw_bytes, encrypted) "
+            "VALUES (?,?,?,?,?)",
+            (account_id, folder, uid, data, encrypted),
         )
         self._conn.commit()
 
     def get_message_body(self, account_id: int, folder: str,
-                         uid: str) -> bytes | None:
+                         uid: str, salt: str = "") -> bytes | None:
         if not self._conn:
             return None
         cur = self._conn.execute(
-            "SELECT raw_bytes FROM message_bodies "
+            "SELECT raw_bytes, encrypted FROM message_bodies "
             "WHERE account_id=? AND folder=? AND uid=?",
             (account_id, folder, uid),
         )
         row = cur.fetchone()
-        return row[0] if row else None
+        if not row:
+            return None
+        data, is_encrypted = row[0], row[1]
+        if is_encrypted and salt:
+            try:
+                from tep.crypto import decrypt_bytes
+                decrypted = decrypt_bytes(data, salt)
+                return decrypted  # None if decryption fails
+            except Exception:
+                return None
+        return data
 
     # --- Contacts ---
 
@@ -363,6 +420,70 @@ class Cache:
             self._conn.execute("DELETE FROM folders WHERE account_id=?", (account_id,))
             self._conn.execute("DELETE FROM messages WHERE account_id=?", (account_id,))
         else:
-            self._conn.execute("DELETE FROM folders")
-            self._conn.execute("DELETE FROM messages")
+            for table in ("folders", "messages", "folder_uids",
+                          "message_bodies", "contacts"):
+                self._conn.execute(f"DELETE FROM {table}")
         self._conn.commit()
+        self._conn.execute("VACUUM")
+
+    def get_stats(self) -> dict:
+        """Return cache statistics: table row counts and file size."""
+        import os
+        stats = {"file_size_bytes": 0, "tables": {}}
+        try:
+            stats["file_size_bytes"] = os.path.getsize(self._db_path)
+        except OSError:
+            pass
+        if not self._conn:
+            return stats
+        for table in ("folders", "messages", "folder_uids",
+                      "message_bodies", "contacts"):
+            try:
+                cur = self._conn.execute(f"SELECT COUNT(*) FROM {table}")
+                stats["tables"][table] = cur.fetchone()[0]
+            except Exception:
+                stats["tables"][table] = 0
+        return stats
+
+    def prune(self, max_bytes: int):
+        """Delete oldest message_bodies until cache is under max_bytes.
+        Frees 10% extra space below the limit."""
+        if not self._conn or max_bytes <= 0:
+            return
+        import os
+        try:
+            current = os.path.getsize(self._db_path)
+        except OSError:
+            return
+        if current <= max_bytes:
+            return
+        target = int(max_bytes * 0.9)
+        # Delete oldest message bodies first (biggest data)
+        while current > target:
+            cur = self._conn.execute(
+                "SELECT account_id, folder, uid FROM message_bodies "
+                "ORDER BY rowid ASC LIMIT 100")
+            rows = cur.fetchall()
+            if not rows:
+                break
+            for aid, folder, uid in rows:
+                self._conn.execute(
+                    "DELETE FROM message_bodies "
+                    "WHERE account_id=? AND folder=? AND uid=?",
+                    (aid, folder, uid))
+            self._conn.commit()
+            try:
+                current = os.path.getsize(self._db_path)
+            except OSError:
+                break
+        # If still over, delete old messages cache
+        if current > target:
+            self._conn.execute(
+                "DELETE FROM messages WHERE rowid NOT IN "
+                "(SELECT rowid FROM messages ORDER BY rowid DESC LIMIT 1000)")
+            self._conn.commit()
+        # Compact
+        try:
+            self._conn.execute("VACUUM")
+        except Exception:
+            pass

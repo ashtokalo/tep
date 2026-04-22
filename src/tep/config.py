@@ -30,6 +30,7 @@ DEFAULT_ALIASES = {
     "cd": ["go"],
     "verify": [],
     "mkdir": [],
+    "cache": [],
 }
 
 
@@ -58,6 +59,7 @@ def _merge_locale_aliases(aliases: dict[str, list[str]]):
             "cd": _("alias:cd"),
             "verify": _("alias:verify"),
             "mkdir": _("alias:mkdir"),
+            "cache": _("alias:cache"),
         }
         for cmd, translated in locale_aliases.items():
             # If translation exists (not the key itself), add as aliases
@@ -148,6 +150,9 @@ class Config:
         self.downloads_dir: str = "~/Downloads"
         self.message_list_preview: bool = False  # extended mode: show body preview
         self.language: str = ""  # empty = auto-detect from $LANG
+        self.cache_max_mb: int = 100  # max cache size in MB, 0 = unlimited
+        self.cache_bodies: bool = True  # cache full message bodies
+        self.cache_encrypted: bool = False  # encrypt cache data
         self.accounts: list[dict] = []
         self.aliases: dict[str, list[str]] = {k: list(v) for k, v in DEFAULT_ALIASES.items()}
         self.salt: str = ""
@@ -163,6 +168,9 @@ class Config:
         self.downloads_dir = self._data.get("downloads_dir", "~/Downloads")
         self.message_list_preview = self._data.get("message_list_preview", False)
         self.language = self._data.get("language", "")
+        self.cache_max_mb = self._data.get("cache_max_mb", 100)
+        self.cache_bodies = self._data.get("cache_bodies", True)
+        self.cache_encrypted = self._data.get("cache_encrypted", False)
         self.accounts = self._data.get("accounts", [])
         stored_aliases = self._data.get("aliases", {})
         self.aliases = {k: list(v) for k, v in DEFAULT_ALIASES.items()}
@@ -247,6 +255,9 @@ class Config:
             "downloads_dir": self.downloads_dir,
             "message_list_preview": self.message_list_preview,
             "language": self.language,
+            "cache_max_mb": self.cache_max_mb,
+            "cache_bodies": self.cache_bodies,
+            "cache_encrypted": self.cache_encrypted,
             "accounts": serialized_accounts,
             "aliases": self.aliases,
         }

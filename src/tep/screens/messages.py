@@ -135,8 +135,10 @@ class MessagesScreen(Screen):
         # Fill from cache
         cached_by_uid = {}
         if self.cache:
+            from tep.cache import _crypto_params
+            salt, _ = _crypto_params(self.config)
             cached_by_uid = self.cache.get_messages_by_uids(
-                self.account_id, self.folder_raw, page_uids)
+                self.account_id, self.folder_raw, page_uids, salt=salt)
 
         # Assemble what we have from cache
         result: list[MessageInfo] = []
@@ -216,13 +218,15 @@ class MessagesScreen(Screen):
             self._bg_loading = False
             fetched = result
             if self.cache and fetched:
+                from tep.cache import _crypto_params
+                salt, enc = _crypto_params(self.config)
                 self.cache.set_messages(self.account_id, self.folder_raw, [
                     {"uid": m.uid, "sender": m.sender, "subject": m.subject,
                      "date": m.date, "unread": m.unread,
                      "flagged": m.flagged, "has_attachments": m.has_attachments,
                      "size": m.size, "preview": m.preview}
                     for m in fetched
-                ])
+                ], salt=salt, encrypt=enc)
                 # Collect contacts
                 from tep.cache import extract_addresses
                 addrs = extract_addresses(*(m.sender for m in fetched))

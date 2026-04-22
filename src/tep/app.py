@@ -73,6 +73,9 @@ class App:
         import time as _time
         self._last_sync_time: float = 0
         self._sync_interval: float = 60  # seconds
+        # Cache prune timer
+        self._last_prune_time: float = 0
+        self._prune_interval: float = 3600  # every hour
 
     def _start_connections(self):
         """Start connecting to all accounts in background threads."""
@@ -226,13 +229,15 @@ class App:
 
         # Update INBOX headers cache
         if inbox_raw and inbox_headers and self.cache:
+            from tep.cache import _crypto_params
+            salt, enc = _crypto_params(self.config)
             self.cache.set_messages(aid, inbox_raw, [
                 {"uid": m.uid, "sender": m.sender, "subject": m.subject,
                  "date": m.date, "unread": m.unread,
                  "flagged": m.flagged, "has_attachments": getattr(m, "has_attachments", False),
                  "size": m.size, "preview": getattr(m, "preview", "")}
                 for m in inbox_headers
-            ])
+            ], salt=salt, encrypt=enc)
             # Collect contacts
             from tep.cache import extract_addresses
             addrs = extract_addresses(*(m.sender for m in inbox_headers))
@@ -259,6 +264,29 @@ class App:
         self._last_sync_time = now
         for aid in list(self.connections):
             self._sync_account(aid)
+
+    def _periodic_prune(self):
+        """Prune cache in background if over size limit."""
+        import time as _time
+        now = _time.time()
+        if now - self._last_prune_time < self._prune_interval:
+            return
+        self._last_prune_time = now
+        max_mb = self.config.cache_max_mb
+        if max_mb <= 0:
+            return
+        key = ("prune",)
+        if self.bg.is_pending(key):
+            return
+        self.bg.submit(key, self._prune_bg, max_mb)
+
+    def _prune_bg(self, max_mb: int):
+        """Run cache prune in background thread."""
+        from tep.cache import Cache
+        cache = Cache()
+        cache.open()
+        cache.prune(max_mb * 1024 * 1024)
+        cache.close()
 
     def _deliver_to_screen(self, key, result, error) -> bool:
         """Deliver a background task result to the screen that requested it."""
@@ -802,6 +830,7 @@ class App:
                     if not wait_for_key(2.0, extra_fds=[self.bg.notify_fd]):
                         # No keypress — check for background updates
                         self._periodic_sync()
+                        self._periodic_prune()
                         if self._handle_bg_results():
                             self._render_current()
                         if self._new_mail_accounts:

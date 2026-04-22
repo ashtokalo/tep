@@ -98,6 +98,25 @@ All notable changes to tep are documented in this file.
   `test_gpg.py` (16), `test_mime_pgp.py` (13), `test_discover.py` (17),
   `test_bg_fetch.py` (7), `test_vcard.py` (14).
 
+### Cache management
+- **`cache` command** (TUI + CLI): `cache` shows stats (file, size, limit,
+  row counts per table), `cache clean` clears all data + VACUUM.
+- **Auto-prune**: background cleanup when cache exceeds `cache_max_mb`
+  (default 100 MB). Deletes oldest message bodies first, then old headers,
+  frees 10% below limit. Runs at startup + every hour.
+- **Settings → Data storage** screen:
+  - Size limit (MB, 0 = unlimited)
+  - Cache message bodies (on/off) — disables body caching in reader
+  - Encrypt cache (on/off) — Fernet encryption for bodies and previews
+  - View statistics / Clear cache — delegates to `cache` command
+- **Cache encryption** (Fernet for BLOB):
+  - Encrypted: `message_bodies.raw_bytes`, `messages.preview`
+  - Not encrypted: sender, subject, date (needed for display from cache)
+  - `encrypted` column flag per row — mixed encrypted/plain data supported
+  - Uses existing `crypto.py` (PBKDF2 + machine-id + salt)
+  - Toggling: new data follows setting, existing data stays as-is
+  - Search unaffected (uses IMAP, not cache)
+
 ### CLI fixes
 - `tep ls /` now works as `tep ls` (was returning empty).
 - `tep ls` JSON output now includes `/0` pseudo-account with aggregated
