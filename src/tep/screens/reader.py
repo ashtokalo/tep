@@ -59,7 +59,7 @@ class ReaderScreen(Screen):
         self._parsed: ParsedMessage | None = None
         self._raw_msg = None  # original email.message.Message for GPG verify
         self._last_verify_result = None
-        self._linked_uids: list[bytes] = []  # related thread UIDs
+        self._linked_by_folder: dict[str, list[bytes]] = {}  # folder → UIDs
         self._linked_loaded = skip_linked  # already done if from linked list
         self._lines: list[str] = []
         self._scroll_offset = 0
@@ -185,10 +185,16 @@ class ReaderScreen(Screen):
                 self.account_id, self.folder_raw, self.msg_info.uid)
             if cached is not None:
                 self._linked_loaded = True
-                # Exclude current message
                 current = self.msg_info.uid.encode() if isinstance(
                     self.msg_info.uid, str) else self.msg_info.uid
-                self._linked_uids = [u for u in cached if u != current]
+                # cached is {folder: [uid, ...]}
+                self._linked_by_folder = {
+                    f: [u for u in uids if u != current]
+                    for f, uids in cached.items()
+                }
+                # Remove empty folders
+                self._linked_by_folder = {
+                    f: u for f, u in self._linked_by_folder.items() if u}
                 self._build_lines()
                 return
 
@@ -197,7 +203,6 @@ class ReaderScreen(Screen):
         for header in ("Message-ID", "In-Reply-To", "References"):
             val = self._raw_msg.get(header, "")
             if val:
-                # References can contain multiple IDs separated by whitespace
                 msg_ids.extend(val.split())
         if not msg_ids:
             self._linked_loaded = True
@@ -209,15 +214,69 @@ class ReaderScreen(Screen):
             bg.submit(key, self._search_linked_bg, msg_ids)
 
     def _search_linked_bg(self, msg_ids):
-        """Search for linked messages in background thread."""
+        """Search for linked messages across folders in background thread."""
         client = self.connections.get(self.account_id)
         if not client:
-            return []
-        uids = client.search_thread(self.folder_raw, msg_ids)
-        # Exclude current message
+            return {}
         current = self.msg_info.uid.encode() if isinstance(
             self.msg_info.uid, str) else self.msg_info.uid
-        return [u for u in uids if u != current]
+
+        result = {}  # folder_raw → [uid_bytes]
+        searched_folders = set()
+
+        def _search_folder(folder):
+            if folder in searched_folders:
+                return
+            searched_folders.add(folder)
+            try:
+                uids = client.search_thread(folder, msg_ids)
+                filtered = [u for u in uids if u != current]
+                if filtered:
+                    result.setdefault(folder, []).extend(filtered)
+            except Exception:
+                pass
+
+        # Search current folder
+        _search_folder(self.folder_raw)
+
+        # Search Sent folder (replies/forwards often there)
+        try:
+            sent = client.find_sent_folder()
+            if sent:
+                _search_folder(sent)
+        except Exception:
+            pass
+
+        # Search INBOX
+        _search_folder("INBOX")
+
+        # Fallback: if no cross-folder results found by Message-ID,
+        # try Subject-based search in other folders (for legacy messages
+        # without In-Reply-To/References headers)
+        if len(result) <= 1 and self.msg_info.subject:
+            import re
+            subj = re.sub(r'^(Re|Fwd|Fw):\s*', '', self.msg_info.subject,
+                          flags=re.IGNORECASE).strip()
+            if subj and len(subj) > 3:
+                for folder in searched_folders:
+                    if folder == self.folder_raw:
+                        continue
+                    try:
+                        client.select_folder(folder)
+                        status, data = client._conn.uid(
+                            "search", None, f'SUBJECT "{subj}"')
+                        if status == "OK" and data and data[0]:
+                            uids = [u for u in data[0].split()
+                                    if u != current]
+                            if uids:
+                                existing = {u for u in result.get(folder, [])}
+                                new = [u for u in uids if u not in existing]
+                                if new:
+                                    result.setdefault(folder, []).extend(new)
+                    except Exception:
+                        pass
+
+        return result
 
     def on_bg_result(self, key, result, error) -> bool:
         if (key[0] == "message" and key[1] == self.account_id
@@ -232,12 +291,12 @@ class ReaderScreen(Screen):
         if (key[0] == "linked" and key[1] == self.account_id
                 and len(key) > 3 and key[3] == self.msg_info.uid):
             self._linked_loaded = True
-            self._linked_uids = result or []
+            self._linked_by_folder = result or {}
             # Cache for all messages in the thread
-            if self._linked_uids and self.cache:
+            if self._linked_by_folder and self.cache:
                 self.cache.set_linked_uids(
-                    self.account_id, self.folder_raw,
-                    self.msg_info.uid, self._linked_uids)
+                    self.account_id, self.msg_info.uid,
+                    self._linked_by_folder)
             self._build_lines()
             return True
         return False
@@ -277,9 +336,9 @@ class ReaderScreen(Screen):
         lines.append(f"{bold(_('Signature:'))} {sig_display}")
 
         # Linked messages (thread) — hide when already inside linked list
-        if self._linked_uids and not self._skip_linked:
-            count = len(self._linked_uids)
-            lines.append(f"{bold(_('Linked:'))} {cyan(str(count))} {_('messages (l to view)')}")
+        if self._linked_by_folder and not self._skip_linked:
+            total = sum(len(v) for v in self._linked_by_folder.values())
+            lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')}")
 
         lines.append("")
 

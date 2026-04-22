@@ -35,12 +35,12 @@ def run_reply(ctx, cmd: str, args: str) -> ScreenResult:
     from tep.mime_handler import parse_message
     parsed = parse_message(msg)
 
-    # Build reply/forward data
+    # Build reply/forward data (pass raw msg for threading headers)
     from tep.services.compose import build_reply, build_forward
     if cmd == "forward":
-        r = build_forward(parsed)
+        r = build_forward(parsed, raw_msg=msg)
     else:
-        r = build_reply(parsed, reply_all=(cmd == "reply-all"))
+        r = build_reply(parsed, raw_msg=msg, reply_all=(cmd == "reply-all"))
 
     from tep.screens._helpers import gpg_defaults
     gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
@@ -80,7 +80,9 @@ def _quick_send(ctx, acc, client, r, quick_text, parsed,
     to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
     cc_addrs = [a.strip() for a in r["cc"].split(",") if a.strip()]
     err = send_message(acc, client, to_addrs, cc_addrs, r["subject"], body,
-                       gpg_sign=gpg_sign, gpg_attach_key=gpg_attach)
+                       gpg_sign=gpg_sign, gpg_attach_key=gpg_attach,
+                       in_reply_to=r.get("in_reply_to", ""),
+                       references=r.get("references", ""))
     return handle_send_result(err)
 
 
@@ -97,6 +99,8 @@ def _interactive_compose(ctx, acc, client, r, gpg_key, gpg_sign,
         gpg_key=gpg_key,
         gpg_sign_default=gpg_sign,
         gpg_attach_key_default=gpg_attach,
+        in_reply_to=r.get("in_reply_to", ""),
+        references=r.get("references", ""),
     )
     if not result:
         return ScreenResult.none()

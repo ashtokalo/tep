@@ -26,7 +26,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
         if getattr(ctx.screen, "_is_single_message", False):
             path = ctx.screen.resolve_index(0)
             if path:
-                refs2, _ = parse_message_paths(ctx.config, ctx.connections, path)
+                refs2, rest = parse_message_paths(ctx.config, ctx.connections, path)
                 refs = refs2
 
     # Still no refs and no args — auto-resolve for reader
@@ -34,7 +34,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
         if getattr(ctx.screen, "_is_single_message", False):
             path = ctx.screen.resolve_index(0)
             if path:
-                refs2, _ = parse_message_paths(ctx.config, ctx.connections, path)
+                refs2, rest = parse_message_paths(ctx.config, ctx.connections, path)
                 refs = refs2
 
     if not refs:

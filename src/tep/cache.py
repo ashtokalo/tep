@@ -341,8 +341,8 @@ class Cache:
     # --- Linked messages (thread cache) ---
 
     def get_linked_uids(self, account_id: int, folder: str,
-                        uid: str) -> list[bytes] | None:
-        """Return cached linked UIDs for a message, or None if not cached."""
+                        uid: str) -> dict[str, list[bytes]] | None:
+        """Return cached linked UIDs as {folder: [uid_bytes]} or None."""
         if not self._conn:
             return None
         cur = self._conn.execute(
@@ -353,26 +353,52 @@ class Cache:
         row = cur.fetchone()
         if not row or not row[0]:
             return None
-        return [u.encode() for u in row[0].split(",")]
+        import json
+        try:
+            data = json.loads(row[0])
+            if isinstance(data, dict):
+                return {f: [u.encode() for u in uids]
+                        for f, uids in data.items()}
+            # Legacy format: comma-separated UIDs (same folder)
+            if isinstance(data, list):
+                return {folder: [u.encode() for u in data]}
+        except (json.JSONDecodeError, TypeError):
+            # Legacy: plain comma-separated
+            return {folder: [u.encode() for u in row[0].split(",")]}
+        return None
 
-    def set_linked_uids(self, account_id: int, folder: str,
-                        uid: str, linked_uids: list[bytes]):
-        """Cache linked UIDs for a message. Also stores the reverse mapping
-        for every UID in the group so any thread member can find the rest."""
-        if not self._conn:
+    def set_linked_uids(self, account_id: int, uid: str,
+                        by_folder: dict[str, list[bytes]]):
+        """Cache linked UIDs for a message and all its thread members.
+        by_folder: {folder_raw: [uid_bytes, ...]}. Stores reverse mappings
+        so any thread member can find the rest."""
+        if not self._conn or not by_folder:
             return
-        all_uids = [uid.encode() if isinstance(uid, str) else uid]
-        all_uids.extend(linked_uids)
-        uid_strs = list(dict.fromkeys(
-            u.decode() if isinstance(u, bytes) else str(u) for u in all_uids))
-        for u in uid_strs:
-            others = [x for x in uid_strs if x != u]
+        import json
+        # Collect all (folder, uid) pairs in the thread
+        all_pairs: list[tuple[str, str]] = []
+        for folder, uids in by_folder.items():
+            for u in uids:
+                uid_s = u.decode() if isinstance(u, bytes) else str(u)
+                all_pairs.append((folder, uid_s))
+
+        # For each member, store the mapping to all others
+        for src_folder, src_uid in all_pairs:
+            # Others = all pairs except self
+            others: dict[str, list[str]] = {}
+            for f, u in all_pairs:
+                if f == src_folder and u == src_uid:
+                    continue
+                others.setdefault(f, []).append(u)
+            # Also include the original message that triggered the search
+            if uid not in [u for f, u in all_pairs if f == src_folder]:
+                others.setdefault(src_folder, []).append(uid)
             if not others:
                 continue
-            val = ",".join(others)
+            val = json.dumps(others, ensure_ascii=False)
             self._conn.execute(
                 "INSERT OR REPLACE INTO linked_messages VALUES (?,?,?,?)",
-                (account_id, folder, u, val),
+                (account_id, src_folder, src_uid, val),
             )
         self._conn.commit()
 

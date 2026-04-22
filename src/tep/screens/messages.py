@@ -137,13 +137,27 @@ class MessagesScreen(Screen):
         page_uids = [u.decode() if isinstance(u, bytes) else str(u)
                      for u in page_uids_b]
 
-        # Fill from cache
+        # Multi-folder support: _uid_folders maps uid_bytes → folder_raw
+        uid_folders = getattr(self, "_uid_folders", None)
+
+        # Fill from cache — query per-folder if multi-folder
         cached_by_uid = {}
         if self.cache:
             from tep.cache import _crypto_params
             salt, enc = _crypto_params(self.config)
-            cached_by_uid = self.cache.get_messages_by_uids(
-                self.account_id, self.folder_raw, page_uids, salt=salt)
+            if uid_folders:
+                # Group UIDs by folder for cache lookup
+                by_folder: dict[str, list[str]] = {}
+                for uid_b, uid_str in zip(page_uids_b, page_uids):
+                    folder = uid_folders.get(uid_b, self.folder_raw)
+                    by_folder.setdefault(folder, []).append(uid_str)
+                for folder, fuids in by_folder.items():
+                    cached_by_uid.update(
+                        self.cache.get_messages_by_uids(
+                            self.account_id, folder, fuids, salt=salt))
+            else:
+                cached_by_uid = self.cache.get_messages_by_uids(
+                    self.account_id, self.folder_raw, page_uids, salt=salt)
 
         # Assemble what we have from cache
         result: list[MessageInfo] = []
@@ -180,8 +194,33 @@ class MessagesScreen(Screen):
                     key = ("page", self.account_id, self.folder_raw, self.page)
                     if not bg.is_pending(key):
                         self._bg_loading = True
-                        bg.submit(key, self._fetch_page_bg, client,
-                                  missing_uids_b)
+                        if uid_folders:
+                            bg.submit(key, self._fetch_page_multi_bg,
+                                      client, missing_uids_b, uid_folders)
+                        else:
+                            bg.submit(key, self._fetch_page_bg, client,
+                                      missing_uids_b)
+
+    def _fetch_page_multi_bg(self, client, missing_uids_b, uid_folders):
+        """Fetch headers from multiple folders (for linked messages)."""
+        by_folder: dict[str, list] = {}
+        for uid_b in missing_uids_b:
+            folder = uid_folders.get(uid_b, self.folder_raw)
+            by_folder.setdefault(folder, []).append(uid_b)
+        all_fetched = []
+        for folder, fuids in by_folder.items():
+            fetched = client.fetch_headers(folder, fuids)
+            extra = client.fetch_extra_info(
+                folder, fuids,
+                with_preview=self.config.message_list_preview)
+            for msg in fetched:
+                info = extra.get(msg.uid, {})
+                msg.has_attachments = info.get("has_attachments", False)
+                msg.preview = info.get("preview", "")
+                if info.get("high_priority"):
+                    msg.flagged = True
+            all_fetched.extend(fetched)
+        return all_fetched
 
     def _fetch_page_bg(self, client, missing_uids_b):
         """Fetch missing headers in background thread."""

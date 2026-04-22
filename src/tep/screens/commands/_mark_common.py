@@ -15,7 +15,7 @@ def mark_messages(ctx, args, *, field, value, verb, action, **action_kwargs):
     if not args.strip():
         return None
     from tep.screens.commands._path import parse_message_paths
-    refs, _ = parse_message_paths(ctx.config, ctx.connections, args)
+    refs, rest = parse_message_paths(ctx.config, ctx.connections, args)
     if not refs:
         return None
 

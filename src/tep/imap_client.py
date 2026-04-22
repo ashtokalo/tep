@@ -261,6 +261,7 @@ class ImapClient:
         self._login: str = ""
         self._password: str = ""
         self._delimiter: str = ""  # folder hierarchy delimiter (. / |)
+        self._capabilities: set[str] = set()
 
     @property
     def connected(self) -> bool:
@@ -303,6 +304,14 @@ class ImapClient:
             self._port = port
             self._login = login
             self._password = password
+            # Cache capabilities (available after login)
+            try:
+                status, data = self._conn.capability()
+                if status == "OK" and data and data[0]:
+                    self._capabilities = {
+                        c.upper() for c in data[0].decode().split()}
+            except Exception:
+                pass
             return None
         except imaplib.IMAP4.error as e:
             self._conn = None
@@ -411,7 +420,7 @@ class ImapClient:
         if not self._conn:
             return _("No connection")
         try:
-            status, _ = self._conn.create(name)
+            status, resp = self._conn.create(name)
             if status != "OK":
                 return _("Folder creation error: {e}").format(e=status)
             self._conn.subscribe(name)
@@ -426,11 +435,11 @@ class ImapClient:
             return _("No connection")
         try:
             # Check if folder is empty
-            _, total = self.get_folder_status(name)
+            unseen, total = self.get_folder_status(name)
             if total > 0:
                 return _("Folder not empty ({count} messages)").format(count=total)
             self._conn.unsubscribe(name)
-            status, _ = self._conn.delete(name)
+            status, resp = self._conn.delete(name)
             if status != "OK":
                 return _("Folder deletion error: {e}").format(e=status)
             return None
@@ -443,7 +452,7 @@ class ImapClient:
         if not self._conn:
             return _("No connection")
         try:
-            status, _ = self._conn.rename(old_name, new_name)
+            status, resp = self._conn.rename(old_name, new_name)
             if status != "OK":
                 return _("Rename error: {e}").format(e=status)
             # Update subscription
@@ -496,20 +505,101 @@ class ImapClient:
             logger.error("Failed to get UIDs: %s", e)
             return []
 
+    @property
+    def has_thread_references(self) -> bool:
+        return "THREAD=REFERENCES" in self._capabilities
+
+    def find_sent_folder(self) -> str | None:
+        """Find the Sent folder raw name. Returns None if not found."""
+        sent_names = {"Sent", "INBOX.Sent", "[Gmail]/Sent Mail",
+                      "Sent Items", "Sent Messages"}
+        sent_display = {_("Sent").lower(), "sent",
+                        "sent items", "sent messages"}
+        for f in self.get_folders():
+            if f.raw_name in sent_names or f.name.lower() in sent_display:
+                return f.raw_name
+        return None
+
     def search_thread(self, folder_name: str,
                       message_ids: list[str]) -> list[bytes]:
         """Find related messages by Message-ID, In-Reply-To, References.
-        Searches for messages that reference any of the given message IDs,
-        or are referenced by them. Returns UIDs."""
+        Uses IMAP THREAD REFERENCES if available, falls back to HEADER search.
+        Returns UIDs."""
         if not message_ids or not self._conn:
             return []
         self.select_folder(folder_name)
+
+        if self.has_thread_references:
+            uids = self._search_thread_native(message_ids)
+            if uids is not None:
+                return uids
+
+        return self._search_thread_header(message_ids)
+
+    def _search_thread_native(self, message_ids: list[str]) -> list[bytes] | None:
+        """Use IMAP THREAD REFERENCES to find thread members.
+        Returns UIDs or None on failure (caller should fallback)."""
+        try:
+            # Build OR criteria to find messages related to any of the IDs
+            clean_ids = []
+            for mid in message_ids:
+                mid = mid.strip().strip("<>")
+                if mid:
+                    clean_ids.append(mid)
+            if not clean_ids:
+                return []
+
+            # Build search criteria: find messages with any of these IDs
+            # in Message-ID, References, or In-Reply-To
+            criteria = self._build_thread_search_criteria(clean_ids)
+
+            # UID THREAD REFERENCES UTF-8 <criteria>
+            status, data = self._conn.uid(
+                "THREAD", "REFERENCES", "UTF-8", *criteria)
+            if status != "OK" or not data or not data[0]:
+                return []
+
+            # Parse s-expression response: "(1 2 (3 4)) (5 6)" → flat UID list
+            raw = data[0].decode() if isinstance(data[0], bytes) else str(data[0])
+            return self._parse_thread_response(raw)
+        except Exception as e:
+            logger.debug("THREAD REFERENCES failed, falling back: %s", e)
+            return None  # signal fallback
+
+    def _build_thread_search_criteria(self, clean_ids: list[str]) -> list[str]:
+        """Build IMAP search criteria to match messages by Message-ID headers."""
+        # For single ID: HEADER Message-ID "id"
+        # For multiple: OR (OR ... ...) (HEADER ...)
+        parts = []
+        for mid in clean_ids:
+            parts.append(f'HEADER Message-ID "{mid}"')
+            parts.append(f'HEADER References "{mid}"')
+            parts.append(f'HEADER In-Reply-To "{mid}"')
+
+        if len(parts) == 1:
+            return parts[0].split(None, 2)
+
+        # Build nested OR: OR a (OR b (OR c d))
+        result = parts[-1]
+        for p in reversed(parts[:-1]):
+            result = f"OR {p} {result}"
+        return result.split()
+
+    @staticmethod
+    def _parse_thread_response(raw: str) -> list[bytes]:
+        """Parse THREAD response s-expression into flat UID list.
+        E.g. '(2 3 (6 7) 8) (4 5) 9' → [b'2', b'3', b'6', b'7', b'8', b'4', b'5', b'9']"""
+        import re
+        uids = re.findall(r'\d+', raw)
+        return sorted({u.encode() for u in uids}, reverse=True)
+
+    def _search_thread_header(self, message_ids: list[str]) -> list[bytes]:
+        """Fallback: search by HEADER fields (N×3 queries)."""
         all_uids = set()
         for mid in message_ids:
             mid = mid.strip().strip("<>")
             if not mid:
                 continue
-            # Search messages that have this ID in References or In-Reply-To
             for header in ("References", "In-Reply-To", "Message-ID"):
                 try:
                     status, data = self._conn.uid(
@@ -990,18 +1080,7 @@ class ImapClient:
         if not self._conn:
             return _("No connection")
         try:
-            # Find Sent folder
-            sent_names = ["Sent", "INBOX.Sent", "[Gmail]/Sent Mail",
-                          "Sent Items", "Sent Messages"]
-            sent_display = {_("Sent").lower(), "sent",
-                            "sent items", "sent messages"}
-            sent_folder = None
-            folders = self.get_folders()
-            for f in folders:
-                if f.raw_name in sent_names or f.name.lower() in sent_display:
-                    sent_folder = f.raw_name
-                    break
-
+            sent_folder = self.find_sent_folder()
             if not sent_folder:
                 return _("Sent folder not found")
 

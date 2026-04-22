@@ -31,6 +31,8 @@ class SmtpClient:
         gpg_encrypt: bool = False,
         gpg_key: str = "",
         gpg_attach_key: bool = False,
+        in_reply_to: str = "",
+        references: str = "",
     ) -> tuple[str | None, bytes]:
         """Send an email with optional attachments, BCC, priority, read receipt,
         GPG signing/encryption. Returns (error_or_None, message_bytes)."""
@@ -46,7 +48,7 @@ class SmtpClient:
                 content = MIMEMultipart("mixed")
                 content.attach(body_part)
                 for filename, data in attachments:
-                    ctype, _ = mimetypes.guess_type(filename)
+                    ctype, enc = mimetypes.guess_type(filename)
                     maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
                     part = MIMEBase(maintype, subtype)
                     part.set_payload(data)
@@ -126,6 +128,10 @@ class SmtpClient:
                 hdrs += f"Subject: {subject}\r\n"
                 hdrs += f"Date: {formatdate(localtime=True)}\r\n"
                 hdrs += f"Message-ID: {make_msgid()}\r\n"
+                if in_reply_to:
+                    hdrs += f"In-Reply-To: {in_reply_to}\r\n"
+                if references:
+                    hdrs += f"References: {references}\r\n"
                 if priority:
                     hdrs += "X-Priority: 1 (Highest)\r\n"
                     hdrs += "X-MSMail-Priority: High\r\n"
@@ -161,6 +167,10 @@ class SmtpClient:
                 msg["Subject"] = subject
                 msg["Date"] = formatdate(localtime=True)
                 msg["Message-ID"] = make_msgid()
+                if in_reply_to:
+                    msg["In-Reply-To"] = in_reply_to
+                if references:
+                    msg["References"] = references
                 if priority:
                     msg["X-Priority"] = "1 (Highest)"
                     msg["X-MSMail-Priority"] = "High"
@@ -172,7 +182,7 @@ class SmtpClient:
             all_recipients = to_addrs + cc_addrs + (bcc_addrs or [])
 
             # SMTP envelope needs bare email, not "Name <email>"
-            _, envelope_from = parseaddr(from_addr)
+            name_part, envelope_from = parseaddr(from_addr)
             envelope_from = envelope_from or from_addr
 
             if port == 465:
@@ -203,7 +213,9 @@ class SmtpClient:
                       read_receipt: bool = False,
                       gpg_sign: bool = False,
                       gpg_encrypt: bool = False,
-                      gpg_attach_key: bool = False) -> str | None:
+                      gpg_attach_key: bool = False,
+                      in_reply_to: str = "",
+                      references: str = "") -> str | None:
         """Send email and save copy to Sent folder. Returns error or None.
         SMTP credentials are taken from optional smtp_login/smtp_password,
         falling back to the main login/password (see config.get_smtp_credentials).
@@ -222,6 +234,7 @@ class SmtpClient:
             priority=priority, read_receipt=read_receipt,
             gpg_sign=gpg_sign, gpg_encrypt=gpg_encrypt, gpg_key=gpg_key,
             gpg_attach_key=gpg_attach_key,
+            in_reply_to=in_reply_to, references=references,
         )
         if err:
             return err

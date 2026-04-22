@@ -13,7 +13,7 @@ from tep.utils import red
 def run(ctx, cmd: str, args: str) -> ScreenResult:
     from tep.screens.commands._path import parse_message_paths
 
-    refs, _ = parse_message_paths(ctx.config, ctx.connections, args)
+    refs, rest = parse_message_paths(ctx.config, ctx.connections, args)
 
     if refs:
         # Compose from draft

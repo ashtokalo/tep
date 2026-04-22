@@ -142,6 +142,8 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
                         gpg_sign_default: bool = False,
                         gpg_encrypt_default: bool = False,
                         gpg_attach_key_default: bool = False,
+                        in_reply_to: str = "",
+                        references: str = "",
                         ) -> dict | None:
     """Full interactive compose flow.
 
@@ -344,6 +346,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                 "attachments": attachments,
                 "priority": priority, "read_receipt": read_receipt,
                 "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
+                "in_reply_to": in_reply_to, "references": references,
                 "draft": False,
             }
 
@@ -420,6 +423,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                 "attachments": attachments,
                 "priority": priority, "read_receipt": read_receipt,
                 "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
+                "in_reply_to": in_reply_to, "references": references,
                 "draft": True,
             }
 
@@ -507,7 +511,7 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
         from email.mime.base import MIMEBase
         from email import encoders
         for filename, data in result["attachments"]:
-            ctype, _ = mimetypes.guess_type(filename)
+            ctype, enc = mimetypes.guess_type(filename)
             maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
             part = MIMEBase(maintype, subtype)
             part.set_payload(data)
@@ -531,7 +535,9 @@ def send_message(config_account: dict, imap_client,
                  read_receipt: bool = False,
                  gpg_sign: bool = False,
                  gpg_encrypt: bool = False,
-                 gpg_attach_key: bool = False) -> str | None:
+                 gpg_attach_key: bool = False,
+                 in_reply_to: str = "",
+                 references: str = "") -> str | None:
     """Send email and save to Sent folder. Returns error or None."""
     # Collect recipient contacts and bump use counts
     try:
@@ -552,11 +558,14 @@ def send_message(config_account: dict, imap_client,
                               attachments=attachments, bcc_addrs=bcc_addrs,
                               priority=priority, read_receipt=read_receipt,
                               gpg_sign=gpg_sign, gpg_encrypt=gpg_encrypt,
-                              gpg_attach_key=gpg_attach_key)
+                              gpg_attach_key=gpg_attach_key,
+                              in_reply_to=in_reply_to,
+                              references=references)
 
 
-def build_reply(parsed_message, reply_all: bool = False) -> dict:
-    """Build reply headers and quoted body."""
+def build_reply(parsed_message, raw_msg=None, reply_all: bool = False) -> dict:
+    """Build reply headers and quoted body.
+    Includes in_reply_to and references for threading (RFC 2822)."""
     from tep.utils import format_date_full
     p = parsed_message
 
@@ -570,10 +579,20 @@ def build_reply(parsed_message, reply_all: bool = False) -> dict:
     quoted = "\n".join(f"> {line}" for line in (p.text_body or "").splitlines())
     body = f"\n\n{format_date_full(p.date)}, {p.from_addr}:\n{quoted}"
 
-    return {"to": to, "cc": cc, "subject": subject, "body": body}
+    # Threading headers (RFC 2822 §3.6.4)
+    in_reply_to = ""
+    references = ""
+    if raw_msg:
+        orig_id = raw_msg.get("Message-ID", "").strip()
+        in_reply_to = orig_id
+        orig_refs = raw_msg.get("References", "").strip()
+        references = f"{orig_refs} {orig_id}".strip() if orig_refs else orig_id
+
+    return {"to": to, "cc": cc, "subject": subject, "body": body,
+            "in_reply_to": in_reply_to, "references": references}
 
 
-def build_forward(parsed_message) -> dict:
+def build_forward(parsed_message, raw_msg=None) -> dict:
     """Build forward headers, body, and carry over original attachments.
     Returns dict with 'attachments' so the user can drop them via preview menu."""
     from tep.utils import format_date_full
@@ -590,7 +609,17 @@ def build_forward(parsed_message) -> dict:
         f"{p.text_body or ''}"
     )
 
+    # Threading headers
+    in_reply_to = ""
+    references = ""
+    if raw_msg:
+        orig_id = raw_msg.get("Message-ID", "").strip()
+        in_reply_to = orig_id
+        orig_refs = raw_msg.get("References", "").strip()
+        references = f"{orig_refs} {orig_id}".strip() if orig_refs else orig_id
+
     attachments = [(a.filename, a.data) for a in (p.attachments or [])]
 
     return {"to": "", "cc": "", "subject": subject, "body": body,
+            "in_reply_to": in_reply_to, "references": references,
             "attachments": attachments}

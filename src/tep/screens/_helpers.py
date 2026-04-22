@@ -193,7 +193,7 @@ def cross_account_copy(src_client, src_folder: str, uid: str,
         # APPEND to destination
         import imaplib
         dst_client.select_folder(dst_folder)
-        status, _ = dst_client._conn.append(
+        status, resp = dst_client._conn.append(
             dst_folder.encode() if isinstance(dst_folder, str) else dst_folder,
             None, None, raw)
         if status != "OK":
@@ -309,6 +309,8 @@ def send_from_result(acc: dict, imap_client, result: dict) -> str | None:
         result.get("gpg_sign", False),
         result.get("gpg_encrypt", False),
         result.get("gpg_attach_key", False),
+        result.get("in_reply_to", ""),
+        result.get("references", ""),
     )
 
 
