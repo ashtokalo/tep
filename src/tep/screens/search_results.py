@@ -25,12 +25,14 @@ class SearchResultsScreen(Screen):
                  account_id: int, folder_raw: str | None, context_name: str,
                  query: str, imap_only: bool = False,
                  parent_messages: list[tuple] | None = None,
-                 nesting_level: int = 0):
+                 nesting_level: int = 0,
+                 cache=None):
         """parent_messages: optional list of (MessageInfo, folder_raw) to narrow
         search to a specific subset (used for nested search-in-search).
         nesting_level: depth of nested searches (0 = top-level)."""
         self.config = config
         self.connections = connections
+        self.cache = cache
         self.account_id = account_id
         self.folder_raw = folder_raw  # None = search all folders
         self.context_name = context_name
@@ -211,11 +213,16 @@ class SearchResultsScreen(Screen):
         page_items = self._results[start:start + PAGE_SIZE]
 
         rows = []
-        for msg in page_items:
+        for i, msg in enumerate(page_items):
+            folder = ""
+            if self._result_folders and start + i < len(self._result_folders):
+                folder = self._result_folders[start + i]
             rows.append(format_message_row(
                 msg.sender, msg.subject, msg.date, msg.unread,
                 getattr(msg, "flagged", False),
                 error=msg.error,
+                folder=folder,
+                preview=getattr(msg, "preview", ""),
             ))
 
         status = _('Found: {count}').format(count=len(self._results))
@@ -231,7 +238,7 @@ class SearchResultsScreen(Screen):
             writeln(dim(status))
             render_message_list(rows)
 
-        render_hint(self.get_hint(), self.get_loading_text())
+        render_hint(self.get_hint())
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -247,6 +254,7 @@ class SearchResultsScreen(Screen):
                     self.account_id, folder_raw,
                     _('search: {query}').format(query=self.query),
                     msg, None, start + idx,
+                    cache=self.cache,
                 ))
         return ScreenResult.none()
 

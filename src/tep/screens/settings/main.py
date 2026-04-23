@@ -6,7 +6,6 @@ from tep.i18n import _
 from tep.imap_client import ImapClient
 from tep.input import read_input_cooked
 from tep.screens.base import Screen, ScreenResult
-from tep.utils import green
 
 
 class SettingsScreen(Screen):
@@ -22,15 +21,14 @@ class SettingsScreen(Screen):
 
     def render(self):
         from tep.i18n import get_lang
-        preview_status = green(_("on")) if self.config.message_list_preview else _("off")
         lang = self.config.language or (get_lang() + " " + _("(auto)"))
         rows = [
             _("Account management"),
             _("Contacts"),
             _("Data storage"),
+            _("View"),
             _("Downloads folder: {path}").format(path=self.config.downloads_dir),
             _("External editor: {editor}").format(editor=self.config.get_editor()),
-            _("Message preview: {status}").format(status=preview_status),
             _("Language: {lang}").format(lang=lang),
         ]
         render_list_items(rows)
@@ -49,11 +47,12 @@ class SettingsScreen(Screen):
             from tep.screens.settings.storage import StorageSettingsScreen
             return ScreenResult.push(StorageSettingsScreen(self.config, self.cache))
         if key == "3":
-            return self._edit_downloads()
+            from tep.screens.settings.view import ViewSettingsScreen
+            return ScreenResult.push(ViewSettingsScreen(self.config))
         if key == "4":
-            return self._edit_editor()
+            return self._edit_downloads()
         if key == "5":
-            return self._toggle_preview()
+            return self._edit_editor()
         if key == "6":
             return self._select_language()
         return ScreenResult.none()
@@ -72,13 +71,6 @@ class SettingsScreen(Screen):
             self.config.editor = editor
             self.config.save()
             writeln(_("Saved."))
-        return ScreenResult.none()
-
-    def _toggle_preview(self) -> ScreenResult:
-        self.config.message_list_preview = not self.config.message_list_preview
-        self.config.save()
-        status = _("enabled") if self.config.message_list_preview else _("disabled")
-        writeln(_("Message preview: {status}").format(status=status))
         return ScreenResult.none()
 
     def _select_language(self) -> ScreenResult:

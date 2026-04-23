@@ -5,26 +5,91 @@ All notable changes to tep are documented in this file.
 ## [0.2.8] - 2026-04-22
 
 ### Linked messages (threading)
-- **Thread detection**: `search_thread()` in `imap_client.py` — searches by
-  `Message-ID`, `In-Reply-To`, `References` IMAP HEADER fields. Finds all
-  messages in a conversation thread.
-- **Reader indicator**: "Связанные: N писем (l для просмотра)" line in
-  message header area when linked messages found. Background search via
-  `bg_fetch`, non-blocking.
-- **`l` instant key** / `:linked` command — opens linked messages list.
-  `linked.py` command creates a `MessagesScreen` with pre-set UIDs
-  (`_static_uids` flag prevents bg refresh from overwriting them).
-- **Skip redundant search**: when opening a message from the linked list,
-  `skip_linked=True` is passed to `ReaderScreen` — no linked search runs,
-  no indicator shown. On `q` user returns to the linked list.
-- **Linked UIDs cache**: `linked_messages` table in SQLite cache. When
-  thread search completes, results are cached for ALL UIDs in the group
-  (reverse mapping). Opening any thread member from the main list is
-  instant on subsequent visits.
-- **Static UIDs protection**: `MessagesScreen._static_uids` flag —
-  `invalidate_full()` preserves UIDs (only resets page cache),
-  `on_bg_result()` ignores "uids" results. Fixes bug where IDLE
-  notifications would overwrite the linked list with full folder contents.
+- **Thread detection**: `search_thread()` in `imap_client.py`. Uses IMAP
+  THREAD REFERENCES (RFC 5256) when available, falls back to single OR
+  HEADER query per folder, then individual HEADER queries as last resort.
+- **Cross-folder search**: searches INBOX → Sent → Archive → current folder
+  (quick mode) or all folders (full mode). Results aggregated across folders.
+- **Three search modes** (`config.linked_check`): `"none"` (cache only),
+  `"quick"` (4 priority folders), `"full"` (all folders with progress).
+  Configurable in Settings → View.
+- **Commands**: `linked` (smart: search or show), `search-linked` (quick),
+  `search-linked-full` (all folders), `show-linked` (open list).
+  `l` instant key dispatches to the right action based on state.
+- **Reader indicator** with live progress: "Связанные: проверка 25%" →
+  "Связанные: 5 писем (l для просмотра)" → "Связанные: нет".
+- **Linked UIDs cache**: `linked_messages` table in SQLite, JSON multi-folder
+  format `{folder: [uids]}`. Reverse mappings for all thread members.
+  Negative caching (empty result stored to avoid re-scanning).
+  Cache invalidated on move/delete via `cache.invalidate_linked()`.
+- **Multi-folder linked list**: shows messages from all folders with folder
+  path in message row. Headers fetched on demand.
+- **Skip redundant search**: `skip_linked=True` from linked list → reader.
+- **Static UIDs protection**: `MessagesScreen._static_uids` flag.
+
+### Threading headers in outgoing mail (RFC 2822)
+- `In-Reply-To` and `References` headers added to all replies and forwards.
+  `build_reply()` / `build_forward()` extract `Message-ID` from original.
+  Headers threaded through `compose_interactive` → `send_message` →
+  `SmtpClient.connect_and_send` (both GPG-signed and plain paths).
+
+### Per-account IMAP task queue (`bg_fetch.py`)
+- **`submit_imap(key, account_id, fn, urgent=False)`** — per-account FIFO
+  queue. Only one IMAP task per account runs at a time. Others wait in
+  deque, not in thread pool (workers never blocked).
+- **Priority**: `urgent=True` puts task at front of queue. Used for current
+  page fetch, message body load, UIDs fetch. Prefetch and linked search
+  use normal priority.
+- **Stale task cleanup**: `cancel_prefix()` removes queued tasks on page
+  change — prevents queue buildup when scrolling fast.
+- **Graceful exit**: `os._exit(0)` after cleanup — bg threads stuck in
+  IMAP socket I/O don't block process shutdown.
+
+### View settings (Settings → View)
+- New sub-screen with view-related preferences:
+  - **Message preview**: on/off (moved from main settings)
+  - **Linked check mode**: off / quick / full
+  - **Prefetch**: on/off — preloads new messages and next page in background
+
+### New messages screen (/0) improvements
+- **Cache-first rendering**: shows cached unread messages instantly, bg fetch
+  updates per-account. No blocking "Загрузка..." on entry.
+- **Per-account bg tasks**: each account fetched via `submit_imap` — parallel
+  across accounts, serialized per account.
+- **Correct date sorting**: `parsedate_to_datetime` for cross-account
+  chronological order (was string sort — grouped by account).
+- **Folder display**: shows `/folder` path in message rows.
+- **Commands**: `resolve_index` + `on_messages_deleted/moved` — delete, move,
+  mark commands now work from new messages screen.
+
+### Folder display in message lists
+- `format_message_row(folder=...)` — shows folder path after sender email
+  in default (white) color. Used in linked list, search results, new messages.
+  Folder names translated via `_translate_folder_name()`.
+
+### Loading indicator redesign
+- **`[N|M%]` in breadcrumb prompt**: `N` = bg task queue depth, `M%` =
+  screen-specific progress. `[]` when idle.
+- Screens override `get_loading_progress()` for accurate reporting:
+  MessagesScreen checks actual pending tasks, ReaderScreen reports linked
+  search progress, NewMessagesScreen tracks per-account completion.
+
+### Preview cleanup improvements
+- Extended invisible Unicode character removal in `_clean_preview()`:
+  covers combining grapheme joiner (U+034F), braille blank (U+2800),
+  bidi marks, CJK spaces, tag characters — used by marketing emails.
+- Multiple spaces collapsed to one after cleanup.
+
+### Bug fixes
+- **`salt, _` / `refs, _` shadowing `_()` i18n function** — systematic fix
+  across 12 files. AST-based static analysis to find all instances.
+- **`SearchResultsScreen` / `NewMessagesScreen` missing `cache=`** — reader
+  opened from these screens had no cache → no linked cache, no body cache.
+- **Folder path resolution cache** (`_path.py`) — `_folder_cache` dict
+  prevents repeated `get_folders()` IMAP calls during batch operations.
+- **Infinite page fetch loop** — guard `_cached_page == page` without
+  checking `_page_messages` emptiness; empty bg result no longer triggers
+  re-fetch cycle.
 
 ### Unified command system (`screens/commands/`)
 - All TUI commands extracted from screen classes into standalone modules

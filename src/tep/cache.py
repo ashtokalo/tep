@@ -367,16 +367,28 @@ class Cache:
             return {folder: [u.encode() for u in row[0].split(",")]}
         return None
 
-    def set_linked_uids(self, account_id: int, uid: str,
+    def set_linked_uids(self, account_id: int,
+                        current_folder: str, current_uid: str,
                         by_folder: dict[str, list[bytes]]):
         """Cache linked UIDs for a message and all its thread members.
-        by_folder: {folder_raw: [uid_bytes, ...]}. Stores reverse mappings
-        so any thread member can find the rest."""
-        if not self._conn or not by_folder:
+        current_folder/current_uid: the message that triggered the search.
+        by_folder: {folder_raw: [uid_bytes, ...]} — found linked messages.
+        Empty by_folder caches negative result (no linked messages found).
+        Stores reverse mappings so any thread member gets instant results."""
+        if not self._conn:
             return
         import json
-        # Collect all (folder, uid) pairs in the thread
-        all_pairs: list[tuple[str, str]] = []
+        if not by_folder:
+            # Negative result — store empty marker
+            self._conn.execute(
+                "INSERT OR REPLACE INTO linked_messages VALUES (?,?,?,?)",
+                (account_id, current_folder, current_uid, "{}"),
+            )
+            self._conn.commit()
+            return
+        import json
+        # All thread members including the current message
+        all_pairs: list[tuple[str, str]] = [(current_folder, current_uid)]
         for folder, uids in by_folder.items():
             for u in uids:
                 uid_s = u.decode() if isinstance(u, bytes) else str(u)
@@ -384,21 +396,39 @@ class Cache:
 
         # For each member, store the mapping to all others
         for src_folder, src_uid in all_pairs:
-            # Others = all pairs except self
             others: dict[str, list[str]] = {}
             for f, u in all_pairs:
                 if f == src_folder and u == src_uid:
                     continue
                 others.setdefault(f, []).append(u)
-            # Also include the original message that triggered the search
-            if uid not in [u for f, u in all_pairs if f == src_folder]:
-                others.setdefault(src_folder, []).append(uid)
             if not others:
                 continue
             val = json.dumps(others, ensure_ascii=False)
             self._conn.execute(
                 "INSERT OR REPLACE INTO linked_messages VALUES (?,?,?,?)",
                 (account_id, src_folder, src_uid, val),
+            )
+        self._conn.commit()
+
+    def invalidate_linked(self, account_id: int, folder: str, uids: list[str]):
+        """Remove linked cache entries for moved/deleted messages.
+        Also clears entries that reference these UIDs so other thread
+        members will re-discover on next open."""
+        if not self._conn or not uids:
+            return
+        placeholders = ",".join("?" * len(uids))
+        # Remove entries for the affected UIDs
+        self._conn.execute(
+            f"DELETE FROM linked_messages WHERE account_id=? AND folder=? "
+            f"AND uid IN ({placeholders})",
+            (account_id, folder, *uids),
+        )
+        # Remove entries that reference any of these UIDs (stale reverse mappings)
+        for uid in uids:
+            self._conn.execute(
+                "DELETE FROM linked_messages WHERE account_id=? "
+                "AND linked_uids LIKE ?",
+                (account_id, f'%"{uid}"%'),
             )
         self._conn.commit()
 

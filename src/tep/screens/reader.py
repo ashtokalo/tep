@@ -61,6 +61,8 @@ class ReaderScreen(Screen):
         self._last_verify_result = None
         self._linked_by_folder: dict[str, list[bytes]] = {}  # folder → UIDs
         self._linked_loaded = skip_linked  # already done if from linked list
+        self._linked_searching = False  # True while bg search in progress
+        self._linked_progress = 0  # 0-100%
         self._lines: list[str] = []
         self._scroll_offset = 0
         self._account_name = ""
@@ -109,7 +111,9 @@ class ReaderScreen(Screen):
         if bg:
             self._bg_loading = True
             key = ("message", self.account_id, self.folder_raw, uid)
-            bg.submit(key, self._fetch_message_bg, client)
+            bg.submit_imap(key, self.account_id,
+                           self._fetch_message_bg, client,
+                           urgent=True)
 
     def _fetch_message_bg(self, client):
         """Fetch and parse message in background thread."""
@@ -175,30 +179,48 @@ class ReaderScreen(Screen):
         self._start_linked_search()
 
     def _start_linked_search(self):
-        """Find linked/threaded messages in background."""
+        """Auto-start linked search based on config mode."""
         if self._linked_loaded or not self._raw_msg:
             return
+        mode = self.config.linked_check
+        if mode == "none":
+            # Check cache only — show cached data without searching
+            self._load_linked_from_cache()
+            self._linked_loaded = True
+            return
+        self._do_start_linked_search(mode)
 
-        # Check cache first
-        if self.cache:
-            cached = self.cache.get_linked_uids(
-                self.account_id, self.folder_raw, self.msg_info.uid)
-            if cached is not None:
+    def _load_linked_from_cache(self):
+        """Load linked data from cache if available."""
+        if not self.cache:
+            return
+        cached = self.cache.get_linked_uids(
+            self.account_id, self.folder_raw, self.msg_info.uid)
+        if cached is not None:
+            current_str = str(self.msg_info.uid).strip()
+            self._linked_by_folder = {}
+            for f, uids in cached.items():
+                if f == self.folder_raw:
+                    uids = [u for u in uids
+                            if (u.decode() if isinstance(u, bytes)
+                                else str(u)).strip() != current_str]
+                if uids:
+                    self._linked_by_folder[f] = uids
+            self._build_lines()
+
+    def _do_start_linked_search(self, mode: str):
+        """Core linked search: check cache first, then bg search."""
+        if not self._raw_msg:
+            return
+
+        # Check cache first (skip if we already have data from a prior search)
+        if not self._linked_by_folder:
+            self._load_linked_from_cache()
+            if self._linked_by_folder:
                 self._linked_loaded = True
-                current = self.msg_info.uid.encode() if isinstance(
-                    self.msg_info.uid, str) else self.msg_info.uid
-                # cached is {folder: [uid, ...]}
-                self._linked_by_folder = {
-                    f: [u for u in uids if u != current]
-                    for f, uids in cached.items()
-                }
-                # Remove empty folders
-                self._linked_by_folder = {
-                    f: u for f, u in self._linked_by_folder.items() if u}
-                self._build_lines()
                 return
 
-        # Collect all message IDs from thread headers
+        # Collect message IDs from thread headers
         msg_ids = []
         for header in ("Message-ID", "In-Reply-To", "References"):
             val = self._raw_msg.get(header, "")
@@ -207,76 +229,93 @@ class ReaderScreen(Screen):
         if not msg_ids:
             self._linked_loaded = True
             return
+        self._linked_searching = True
+        self._linked_progress = 0
+        self._linked_check_mode = mode
         from tep.bg_fetch import instance as bg
         if bg:
             key = ("linked", self.account_id, self.folder_raw,
                    self.msg_info.uid)
-            bg.submit(key, self._search_linked_bg, msg_ids)
+            bg.submit_imap(key, self.account_id,
+                           self._search_linked_bg, msg_ids)
 
     def _search_linked_bg(self, msg_ids):
-        """Search for linked messages across folders in background thread."""
+        """Search for linked messages across folders in background."""
         client = self.connections.get(self.account_id)
         if not client:
             return {}
-        current = self.msg_info.uid.encode() if isinstance(
-            self.msg_info.uid, str) else self.msg_info.uid
+        current_str = str(self.msg_info.uid).strip()
+        mode = getattr(self, "_linked_check_mode", "quick")
 
         result = {}  # folder_raw → [uid_bytes]
-        searched_folders = set()
+        searched = set()
 
         def _search_folder(folder):
-            if folder in searched_folders:
+            if not folder or folder in searched:
                 return
-            searched_folders.add(folder)
+            searched.add(folder)
             try:
                 uids = client.search_thread(folder, msg_ids)
-                filtered = [u for u in uids if u != current]
-                if filtered:
-                    result.setdefault(folder, []).extend(filtered)
+                if folder == self.folder_raw:
+                    uids = [u for u in uids
+                            if (u.decode() if isinstance(u, bytes)
+                                else str(u)).strip() != current_str]
+                if uids:
+                    result[folder] = uids
+                    self._linked_by_folder = dict(result)
             except Exception:
                 pass
 
-        # Search current folder
-        _search_folder(self.folder_raw)
-
-        # Search Sent folder (replies/forwards often there)
+        # Priority folders: INBOX, Sent, Archive, current
+        sent = None
+        archive = None
         try:
             sent = client.find_sent_folder()
-            if sent:
-                _search_folder(sent)
+        except Exception:
+            pass
+        try:
+            for f in client.get_folders():
+                low = f.raw_name.lower()
+                if low in ("archive", "inbox.archive", "[gmail]/all mail"):
+                    archive = f.raw_name
+                    break
         except Exception:
             pass
 
-        # Search INBOX
-        _search_folder("INBOX")
+        priority = [f for f in ["INBOX", sent, archive, self.folder_raw]
+                    if f]
+        total_priority = len(priority)
+        for i, folder in enumerate(priority):
+            _search_folder(folder)
+            self._linked_progress = int((i + 1) * 100 / total_priority)
+            if i > 0:
+                self._notify_main_loop()
 
-        # Fallback: if no cross-folder results found by Message-ID,
-        # try Subject-based search in other folders (for legacy messages
-        # without In-Reply-To/References headers)
-        if len(result) <= 1 and self.msg_info.subject:
-            import re
-            subj = re.sub(r'^(Re|Fwd|Fw):\s*', '', self.msg_info.subject,
-                          flags=re.IGNORECASE).strip()
-            if subj and len(subj) > 3:
-                for folder in searched_folders:
-                    if folder == self.folder_raw:
-                        continue
-                    try:
-                        client.select_folder(folder)
-                        status, data = client._conn.uid(
-                            "search", None, f'SUBJECT "{subj}"')
-                        if status == "OK" and data and data[0]:
-                            uids = [u for u in data[0].split()
-                                    if u != current]
-                            if uids:
-                                existing = {u for u in result.get(folder, [])}
-                                new = [u for u in uids if u not in existing]
-                                if new:
-                                    result.setdefault(folder, []).extend(new)
-                    except Exception:
-                        pass
+        # Full mode: search remaining folders
+        if mode == "full":
+            try:
+                folders = client.get_folders()
+                total = len(folders)
+                for i, f in enumerate(folders):
+                    _search_folder(f.raw_name)
+                    self._linked_progress = int((i + 1) * 100 / total)
+                    if (i + 1) % 3 == 0:
+                        self._notify_main_loop()
+            except Exception:
+                pass
 
         return result
+
+    @staticmethod
+    def _notify_main_loop():
+        """Wake main loop for progress re-render."""
+        import os as _os
+        from tep.bg_fetch import instance as bg
+        if bg:
+            try:
+                _os.write(bg._notify_w, b"\x01")
+            except (BlockingIOError, OSError):
+                pass
 
     def on_bg_result(self, key, result, error) -> bool:
         if (key[0] == "message" and key[1] == self.account_id
@@ -291,12 +330,13 @@ class ReaderScreen(Screen):
         if (key[0] == "linked" and key[1] == self.account_id
                 and len(key) > 3 and key[3] == self.msg_info.uid):
             self._linked_loaded = True
+            self._linked_searching = False
             self._linked_by_folder = result or {}
-            # Cache for all messages in the thread
-            if self._linked_by_folder and self.cache:
+            # Cache result (including empty — avoids re-scanning)
+            if self.cache:
                 self.cache.set_linked_uids(
-                    self.account_id, self.msg_info.uid,
-                    self._linked_by_folder)
+                    self.account_id, self.folder_raw,
+                    self.msg_info.uid, self._linked_by_folder)
             self._build_lines()
             return True
         return False
@@ -335,10 +375,20 @@ class ReaderScreen(Screen):
             sig_display = dim(sig)
         lines.append(f"{bold(_('Signature:'))} {sig_display}")
 
-        # Linked messages (thread) — hide when already inside linked list
-        if self._linked_by_folder and not self._skip_linked:
-            total = sum(len(v) for v in self._linked_by_folder.values())
-            lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')}")
+        # Linked messages (thread) — hide when inside linked list
+        if not self._skip_linked:
+            if self._linked_searching and not self._linked_by_folder:
+                pct = self._linked_progress
+                lines.append(f"{bold(_('Linked:'))} {dim(_('checking {pct}%').format(pct=pct))}")
+            elif self._linked_by_folder:
+                total = sum(len(v) for v in self._linked_by_folder.values())
+                if self._linked_searching:
+                    pct = self._linked_progress
+                    lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')} {dim(f'({pct}%)')}")
+                else:
+                    lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')}")
+            elif self._linked_loaded:
+                lines.append(f"{bold(_('Linked:'))} {dim(_('none'))}")
 
         lines.append("")
 
@@ -432,6 +482,9 @@ class ReaderScreen(Screen):
     def render(self):
         if not self._parsed:
             self._load_message()
+        elif self._linked_searching:
+            # Rebuild lines to update progress indicator
+            self._build_lines()
 
         term_height = get_terminal_height() - 3  # room for hint + breadcrumb + prompt
         term_width = get_terminal_width()
@@ -453,7 +506,7 @@ class ReaderScreen(Screen):
         if remaining > 0:
             writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(count=remaining)))
 
-        render_hint(self.get_hint(), self.get_loading_text())
+        render_hint(self.get_hint())
 
     def _visible_line_count(self) -> int:
         """How many logical lines fit on screen from current offset."""
@@ -489,6 +542,13 @@ class ReaderScreen(Screen):
                     self.get_breadcrumb(),
                 ))
         return ScreenResult.none()
+
+    def get_loading_progress(self) -> int:
+        if self._bg_loading:
+            return 50
+        if self._linked_searching:
+            return max(1, self._linked_progress)
+        return 0
 
     def get_command_prefill(self, cmd: str) -> str:
         """Return prefill string for command mode.

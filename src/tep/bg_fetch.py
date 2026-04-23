@@ -4,6 +4,7 @@ notifies the main loop via self-pipe when tasks complete."""
 import logging
 import os
 import threading
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -15,10 +16,12 @@ instance: "BgFetchManager | None" = None
 class BgFetchManager:
     """Manages background IMAP fetches with completion notification.
 
+    IMAP tasks use submit_imap() which ensures only one task per account
+    runs at a time. Other tasks queue without blocking worker threads.
+
     Usage:
         bg = BgFetchManager()
-        bg.submit(("uids", 1, "INBOX"), fetch_fn, arg1, arg2)
-        # ... in main loop ...
+        bg.submit_imap(("uids", 1, "INBOX"), 1, fetch_fn, arg1)
         for key, result, error in bg.poll():
             handle(key, result, error)
         bg.shutdown()
@@ -28,8 +31,7 @@ class BgFetchManager:
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="bg-fetch")
         self._shutdown = False
-        # Prevent ThreadPoolExecutor from blocking process exit:
-        # remove its atexit handler that calls shutdown(wait=True)
+        # Remove atexit handler that calls shutdown(wait=True)
         import atexit
         import concurrent.futures.thread as _tpe
         try:
@@ -38,8 +40,11 @@ class BgFetchManager:
             pass
         self._pending: dict[tuple, Future] = {}
         self._completed: list[tuple[tuple, object, str | None]] = []
-        self._lock = threading.Lock()  # protects _pending and _completed
-        self._imap_locks: dict[int, threading.Lock] = {}
+        self._lock = threading.Lock()  # protects _pending, _completed, _imap_queues
+        # Per-account IMAP task queues: only one runs at a time,
+        # others wait in deque (not in thread pool)
+        self._imap_queues: dict[int, deque] = {}  # account_id → deque of (key, fn, args, kwargs)
+        self._imap_running: dict[int, bool] = {}   # account_id → True if a task is running
         # Self-pipe for waking main loop
         self._notify_r, self._notify_w = os.pipe()
         os.set_blocking(self._notify_r, False)
@@ -57,20 +62,67 @@ class BgFetchManager:
         except (BlockingIOError, OSError):
             pass
 
-    def imap_lock(self, account_id: int) -> threading.Lock:
-        """Get or create per-account IMAP lock."""
-        if account_id not in self._imap_locks:
-            self._imap_locks[account_id] = threading.Lock()
-        return self._imap_locks[account_id]
-
     def submit(self, key: tuple, fn, *args, **kwargs):
-        """Submit a background task. Replaces any existing task with same key."""
+        """Submit a background task (non-IMAP). Runs immediately in thread pool."""
         with self._lock:
             old = self._pending.pop(key, None)
             if old and not old.done():
                 old.cancel()
             future = self._executor.submit(self._run_task, key, fn, args, kwargs)
             self._pending[key] = future
+
+    def submit_imap(self, key: tuple, account_id: int, fn, *args,
+                    urgent: bool = False, **kwargs):
+        """Submit an IMAP task. Only one task per account runs at a time.
+        urgent=True puts the task at the front of the queue."""
+        with self._lock:
+            # Cancel existing task with same key
+            old = self._pending.pop(key, None)
+            if old and not old.done():
+                old.cancel()
+            # Remove from queue if re-submitting
+            if account_id in self._imap_queues:
+                self._imap_queues[account_id] = deque(
+                    item for item in self._imap_queues[account_id]
+                    if item[0] != key)
+
+            if not self._imap_running.get(account_id):
+                # No task running — start immediately
+                self._imap_running[account_id] = True
+                future = self._executor.submit(
+                    self._run_imap_task, account_id, key, fn, args, kwargs)
+                self._pending[key] = future
+            else:
+                # Queue: urgent → front, normal → back
+                queue = self._imap_queues.setdefault(account_id, deque())
+                item = (key, fn, args, kwargs)
+                if urgent:
+                    queue.appendleft(item)
+                else:
+                    queue.append(item)
+                self._pending[key] = Future()  # placeholder
+
+    def _run_imap_task(self, account_id, key, fn, args, kwargs):
+        """Run one IMAP task, then start next from queue."""
+        try:
+            self._run_task(key, fn, args, kwargs)
+        finally:
+            # ALWAYS dispatch next — even on crash, shutdown, etc.
+            self._dispatch_next_imap(account_id)
+
+    def _dispatch_next_imap(self, account_id):
+        """Start next queued IMAP task for account, if any."""
+        with self._lock:
+            queue = self._imap_queues.get(account_id)
+            if queue:
+                key, fn, args, kwargs = queue.popleft()
+                self._pending.pop(key, None)
+                self._imap_running[account_id] = True
+                future = self._executor.submit(
+                    self._run_imap_task, account_id, key, fn, args, kwargs)
+                self._pending[key] = future
+            else:
+                self._imap_running[account_id] = False
 
     def _run_task(self, key, fn, args, kwargs):
         """Wrapper that catches exceptions and stores results."""
@@ -107,6 +159,11 @@ class BgFetchManager:
         with self._lock:
             return key in self._pending
 
+    def pending_count(self) -> int:
+        """Number of tasks currently pending (running + queued)."""
+        with self._lock:
+            return len(self._pending)
+
     def cancel_prefix(self, prefix: tuple):
         """Cancel all tasks whose key starts with prefix."""
         with self._lock:
@@ -115,6 +172,11 @@ class BgFetchManager:
                 f = self._pending.pop(k, None)
                 if f and not f.done():
                     f.cancel()
+            # Also remove from imap queues
+            for aid, queue in self._imap_queues.items():
+                self._imap_queues[aid] = deque(
+                    item for item in queue
+                    if item[0][:len(prefix)] != prefix)
 
     def shutdown(self):
         self._shutdown = True
@@ -123,6 +185,8 @@ class BgFetchManager:
                 f.cancel()
             self._pending.clear()
             self._completed.clear()
+            self._imap_queues.clear()
+            self._imap_running.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
         try:
             os.close(self._notify_r)

@@ -110,5 +110,9 @@ class Screen:
         return False
 
     def get_loading_text(self) -> str:
-        """Return loading indicator text, or empty if not loading."""
+        """Deprecated — use get_loading_progress()."""
         return _("(loading...)") if self._bg_loading else ""
+
+    def get_loading_progress(self) -> int:
+        """Return loading progress: 0 = idle, 1-100 = in progress."""
+        return 50 if self._bg_loading else 0

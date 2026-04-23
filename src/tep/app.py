@@ -191,6 +191,36 @@ class App:
                 page_uids = inbox_uids[:PAGE_SIZE]
                 if page_uids:
                     inbox_headers = client.fetch_headers(inbox_raw, page_uids)
+                    if self.config.message_list_preview and self.config.prefetch:
+                        extra = client.fetch_extra_info(
+                            inbox_raw, page_uids, with_preview=True)
+                        for m in inbox_headers:
+                            info = extra.get(m.uid, {})
+                            m.has_attachments = info.get("has_attachments", False)
+                            m.preview = info.get("preview", "")
+                            if info.get("high_priority"):
+                                m.flagged = True
+
+            # Prefetch: load unseen messages for /0 screen
+            unseen_headers = []
+            if self.config.prefetch and inbox_raw:
+                try:
+                    unseen_uids = client.search_unseen(inbox_raw)
+                    if unseen_uids:
+                        unseen_headers = client.fetch_headers(
+                            inbox_raw, unseen_uids)
+                        if self.config.message_list_preview:
+                            extra = client.fetch_extra_info(
+                                inbox_raw, unseen_uids, with_preview=True)
+                            for m in unseen_headers:
+                                info = extra.get(m.uid, {})
+                                m.has_attachments = info.get(
+                                    "has_attachments", False)
+                                m.preview = info.get("preview", "")
+                                if info.get("high_priority"):
+                                    m.flagged = True
+                except Exception:
+                    pass
 
             return {
                 "account_id": aid,
@@ -198,6 +228,7 @@ class App:
                 "inbox_raw": inbox_raw,
                 "inbox_uids": inbox_uids,
                 "inbox_headers": inbox_headers,
+                "unseen_headers": unseen_headers,
             }
         except Exception as e:
             logger.error("sync failed for %s: %s", acc.get("name"), e)
@@ -243,6 +274,20 @@ class App:
             addrs = extract_addresses(*(m.sender for m in inbox_headers))
             if addrs:
                 self.cache.add_contacts(addrs)
+
+        # Cache prefetched unseen headers (for /0 new messages screen)
+        unseen_headers = result.get("unseen_headers", [])
+        if inbox_raw and unseen_headers and self.cache:
+            from tep.cache import _crypto_params
+            salt, enc = _crypto_params(self.config)
+            self.cache.set_messages(aid, inbox_raw, [
+                {"uid": m.uid, "sender": m.sender, "subject": m.subject,
+                 "date": m.date, "unread": m.unread,
+                 "flagged": m.flagged,
+                 "has_attachments": getattr(m, "has_attachments", False),
+                 "size": m.size, "preview": getattr(m, "preview", "")}
+                for m in unseen_headers
+            ], salt=salt, encrypt=enc)
 
         # Invalidate visible screens
         for screen in self._stack:
@@ -308,6 +353,9 @@ class App:
             client.disconnect()
         self.connections.clear()
         self.cache.close()
+        # Force exit — bg threads may be stuck in IMAP socket I/O
+        import os as _os
+        _os._exit(0)
 
     def _current_screen(self) -> Screen | None:
         return self._stack[-1] if self._stack else None
@@ -472,7 +520,7 @@ class App:
             screen.get_breadcrumb(),
             getattr(screen, "page", 0),
             getattr(screen, "total_pages", 0),
-            screen.get_loading_text(),
+            screen.get_loading_progress(),
         )
 
     def _handle_result(self, result: ScreenResult):
@@ -830,13 +878,20 @@ class App:
                     # Wait for keypress with timeout — also wakes on bg task completion
                     if not wait_for_key(2.0, extra_fds=[self.bg.notify_fd]):
                         # No keypress — check for background updates
+                        self.bg.drain_notify()
                         self._periodic_sync()
                         self._periodic_prune()
-                        if self._handle_bg_results():
-                            self._render_current()
+                        changed = self._handle_bg_results()
                         if self._new_mail_accounts:
                             self._handle_new_mail_notification()
+                            changed = True
+                        if changed:
                             self._render_current()
+                        else:
+                            # Re-render for progress updates (linked search etc.)
+                            screen = self._current_screen()
+                            if screen and getattr(screen, "_linked_searching", False):
+                                self._render_current()
                         continue
 
                     # Process bg results

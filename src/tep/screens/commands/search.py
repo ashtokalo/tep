@@ -19,6 +19,8 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
     screen = ctx.screen
     imap_only = cmd == "search"
 
+    cache = getattr(screen, "cache", ctx.cache)
+
     # Nested search from SearchResultsScreen
     from tep.screens.search_results import SearchResultsScreen
     if isinstance(screen, SearchResultsScreen):
@@ -29,6 +31,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
             args, imap_only=imap_only,
             parent_messages=parent_pairs,
             nesting_level=screen.nesting_level + 1,
+            cache=cache,
         ))
 
     # Search from MessagesScreen (within folder)
@@ -38,6 +41,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
             screen.config, screen.connections,
             screen.account_id, screen.folder_raw, screen.folder_name,
             args, imap_only=imap_only,
+            cache=cache,
         ))
 
     # Search from FoldersScreen (all folders in account)
@@ -47,6 +51,7 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
             screen.config, screen.connections,
             screen.account_id, None, screen._account_name,
             args, imap_only=imap_only,
+            cache=cache,
         ))
 
     return None  # unknown screen — fall through

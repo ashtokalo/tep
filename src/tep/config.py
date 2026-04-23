@@ -32,6 +32,9 @@ DEFAULT_ALIASES = {
     "mkdir": [],
     "cache": [],
     "linked": [],
+    "search-linked": [],
+    "search-linked-full": [],
+    "show-linked": [],
 }
 
 
@@ -150,6 +153,8 @@ class Config:
         self.editor: str | None = None
         self.downloads_dir: str = "~/Downloads"
         self.message_list_preview: bool = False  # extended mode: show body preview
+        self.linked_check: str = "quick"  # "none", "quick", "full"
+        self.prefetch: bool = False  # preload new messages + next page
         self.language: str = ""  # empty = auto-detect from $LANG
         self.cache_max_mb: int = 100  # max cache size in MB, 0 = unlimited
         self.cache_bodies: bool = True  # cache full message bodies
@@ -168,6 +173,8 @@ class Config:
         self.editor = self._data.get("editor")
         self.downloads_dir = self._data.get("downloads_dir", "~/Downloads")
         self.message_list_preview = self._data.get("message_list_preview", False)
+        self.linked_check = self._data.get("linked_check", "quick")
+        self.prefetch = self._data.get("prefetch", False)
         self.language = self._data.get("language", "")
         self.cache_max_mb = self._data.get("cache_max_mb", 100)
         self.cache_bodies = self._data.get("cache_bodies", True)
@@ -255,6 +262,8 @@ class Config:
             "editor": self.editor,
             "downloads_dir": self.downloads_dir,
             "message_list_preview": self.message_list_preview,
+            "linked_check": self.linked_check,
+            "prefetch": self.prefetch,
             "language": self.language,
             "cache_max_mb": self.cache_max_mb,
             "cache_bodies": self.cache_bodies,

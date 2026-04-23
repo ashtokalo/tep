@@ -98,6 +98,9 @@ _COMMANDS = {
     "help": "tep.screens.commands.help",
     "cache": "tep.screens.commands.cache",
     "linked": "tep.screens.commands.linked",
+    "search-linked": "tep.screens.commands.linked",
+    "search-linked-full": "tep.screens.commands.linked",
+    "show-linked": "tep.screens.commands.linked",
 }
 
 

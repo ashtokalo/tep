@@ -98,6 +98,14 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
     writeln(_("{verb} to {folder}: {count}").format(verb=verb, folder=folder_name, count=total_done) +
             (_(", errors: {count}").format(count=total_errors) if total_errors else ""))
 
+    # Invalidate linked cache for moved messages
+    if not copy_only and total_done and ctx.cache:
+        by_folder: dict[tuple, list] = {}
+        for r in refs:
+            by_folder.setdefault((r.account_id, r.folder_raw), []).append(r.uid)
+        for (aid, folder), uid_list in by_folder.items():
+            ctx.cache.invalidate_linked(aid, folder, uid_list)
+
     # Notify screen
     screen = ctx.screen
     if not copy_only and total_done:

@@ -122,7 +122,8 @@ class MessagesScreen(Screen):
         if bg.is_pending(key):
             return
         self._bg_loading = True
-        bg.submit(key, self._fetch_uids_bg, client)
+        bg.submit_imap(key, self.account_id, self._fetch_uids_bg, client,
+                       urgent=True)
 
     def _fetch_uids_bg(self, client):
         """Runs in background thread."""
@@ -130,7 +131,7 @@ class MessagesScreen(Screen):
 
     def _load_page(self):
         """Show current page from cache, start bg fetch for missing headers."""
-        if self._cached_page == self.page and self._page_messages:
+        if self._cached_page == self.page:
             return
         start = self.page * PAGE_SIZE
         page_uids_b = self._all_uids[start : start + PAGE_SIZE]
@@ -191,15 +192,43 @@ class MessagesScreen(Screen):
             if client:
                 from tep.bg_fetch import instance as bg
                 if bg:
+                    # Cancel stale prefetch tasks for other pages
+                    bg.cancel_prefix(("page", self.account_id, self.folder_raw))
                     key = ("page", self.account_id, self.folder_raw, self.page)
-                    if not bg.is_pending(key):
-                        self._bg_loading = True
-                        if uid_folders:
-                            bg.submit(key, self._fetch_page_multi_bg,
-                                      client, missing_uids_b, uid_folders)
-                        else:
-                            bg.submit(key, self._fetch_page_bg, client,
-                                      missing_uids_b)
+                    self._bg_loading = True
+                    if uid_folders:
+                        bg.submit_imap(key, self.account_id,
+                                       self._fetch_page_multi_bg,
+                                       client, missing_uids_b, uid_folders,
+                                       urgent=True)
+                    else:
+                        bg.submit_imap(key, self.account_id,
+                                       self._fetch_page_bg, client,
+                                       missing_uids_b,
+                                       urgent=True)
+
+        # Prefetch next page (safe — imap_lock serializes access)
+        if (not missing_uids_b and self.config.prefetch
+                and not uid_folders and self.page + 1 < self.total_pages):
+            self._prefetch_next_page()
+
+    def _prefetch_next_page(self):
+        """Prefetch next page headers in background."""
+        next_start = (self.page + 1) * PAGE_SIZE
+        next_uids_b = self._all_uids[next_start:next_start + PAGE_SIZE]
+        if not next_uids_b:
+            return
+        next_uids_b = [u.encode() if isinstance(u, str) else u
+                       for u in next_uids_b]
+        client = self._get_client()
+        if not client:
+            return
+        from tep.bg_fetch import instance as bg
+        if bg:
+            nkey = ("page", self.account_id, self.folder_raw, self.page + 1)
+            if not bg.is_pending(nkey):
+                bg.submit_imap(nkey, self.account_id,
+                               self._fetch_page_bg, client, next_uids_b)
 
     def _fetch_page_multi_bg(self, client, missing_uids_b, uid_folders):
         """Fetch headers from multiple folders (for linked messages)."""
@@ -264,13 +293,32 @@ class MessagesScreen(Screen):
             if self.cache and fetched:
                 from tep.cache import _crypto_params
                 salt, enc = _crypto_params(self.config)
-                self.cache.set_messages(self.account_id, self.folder_raw, [
-                    {"uid": m.uid, "sender": m.sender, "subject": m.subject,
-                     "date": m.date, "unread": m.unread,
-                     "flagged": m.flagged, "has_attachments": m.has_attachments,
-                     "size": m.size, "preview": m.preview}
-                    for m in fetched
-                ], salt=salt, encrypt=enc)
+                uid_folders = getattr(self, "_uid_folders", None)
+                if uid_folders:
+                    # Multi-folder: group messages by their real folder
+                    by_folder: dict[str, list[dict]] = {}
+                    for m in fetched:
+                        uid_b = m.uid.encode() if isinstance(m.uid, str) else m.uid
+                        folder = uid_folders.get(uid_b, self.folder_raw)
+                        by_folder.setdefault(folder, []).append(m)
+                    for folder, msgs in by_folder.items():
+                        self.cache.set_messages(self.account_id, folder, [
+                            {"uid": m.uid, "sender": m.sender,
+                             "subject": m.subject, "date": m.date,
+                             "unread": m.unread, "flagged": m.flagged,
+                             "has_attachments": m.has_attachments,
+                             "size": m.size, "preview": m.preview}
+                            for m in msgs
+                        ], salt=salt, encrypt=enc)
+                else:
+                    self.cache.set_messages(self.account_id, self.folder_raw, [
+                        {"uid": m.uid, "sender": m.sender,
+                         "subject": m.subject, "date": m.date,
+                         "unread": m.unread, "flagged": m.flagged,
+                         "has_attachments": m.has_attachments,
+                         "size": m.size, "preview": m.preview}
+                        for m in fetched
+                    ], salt=salt, encrypt=enc)
                 # Collect contacts
                 from tep.cache import extract_addresses
                 addrs = extract_addresses(*(m.sender for m in fetched))
@@ -278,6 +326,9 @@ class MessagesScreen(Screen):
                     self.cache.add_contacts(addrs)
             # Force page re-load from cache (now complete)
             self._cached_page = -1
+            # Prefetch next page after current finishes
+            if self.config.prefetch and not getattr(self, "_uid_folders", None):
+                self._prefetch_next_page()
             return True
 
         return False
@@ -313,21 +364,42 @@ class MessagesScreen(Screen):
         self._load_page()
 
         rows = []
-        for msg in self._page_messages:
+        uid_folders = getattr(self, "_uid_folders", None)
+        start = self.page * PAGE_SIZE
+        for i, msg in enumerate(self._page_messages):
+            folder = ""
+            if uid_folders and start + i < len(self._all_uids):
+                uid_b = self._all_uids[start + i]
+                folder = uid_folders.get(uid_b, "")
             rows.append(format_message_row(
                 msg.sender, msg.subject, msg.date, msg.unread,
                 getattr(msg, "flagged", False),
                 has_attachments=getattr(msg, "has_attachments", False),
                 error=msg.error,
                 preview=getattr(msg, "preview", ""),
+                folder=folder,
             ))
 
         if not rows:
-            writeln(_("(no messages)"))
+            from tep.utils import dim as _dim
+            if self._bg_loading or self.get_loading_progress() > 0:
+                writeln(_dim(_("(loading...)")))
+            else:
+                writeln(_("(no messages)"))
         else:
             render_message_list(rows)
 
-        render_hint(self.get_hint(), self.get_loading_text())
+        render_hint(self.get_hint())
+
+    def get_loading_progress(self) -> int:
+        from tep.bg_fetch import instance as bg
+        if not bg:
+            return 0
+        if bg.is_pending(("page", self.account_id, self.folder_raw, self.page)):
+            return 50
+        if bg.is_pending(("uids", self.account_id, self.folder_raw)):
+            return 25
+        return 0
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
@@ -345,10 +417,18 @@ class MessagesScreen(Screen):
         if 0 <= index_on_page < len(self._page_messages):
             msg_info = self._page_messages[index_on_page]
             absolute_idx = self.page * PAGE_SIZE + index_on_page
+            # For multi-folder lists (linked messages), resolve correct folder
+            uid_folders = getattr(self, "_uid_folders", None)
+            folder_raw = self.folder_raw
+            folder_name = self.folder_name
+            if uid_folders:
+                uid_b = self._all_uids[absolute_idx]
+                folder_raw = uid_folders.get(uid_b, self.folder_raw)
+                folder_name = folder_raw
             from tep.screens.reader import ReaderScreen
             return ScreenResult.push(ReaderScreen(
                 self.config, self.connections,
-                self.account_id, self.folder_raw, self.folder_name,
+                self.account_id, folder_raw, folder_name,
                 msg_info, self._all_uids, absolute_idx, self.cache,
                 skip_linked=self._static_uids,
             ))

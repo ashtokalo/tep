@@ -52,13 +52,24 @@ PAGE_SIZE = 10  # items 0-9
 
 
 def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0,
-                      loading: str = ""):
-    """Print the breadcrumb prompt line. Always direct to stdout (interactive)."""
+                      loading_pct: int = 0):
+    """Print the breadcrumb prompt line. Always direct to stdout (interactive).
+    loading_pct: 0 = idle, 1-100 = screen-specific progress."""
+    from tep.bg_fetch import instance as bg
+    queue = bg.pending_count() if bg else 0
+
+    if queue > 0 and loading_pct > 0:
+        indicator = yellow(f"[{queue}|{loading_pct}%]")
+    elif queue > 0:
+        indicator = yellow(f"[{queue}]")
+    elif loading_pct > 0:
+        indicator = yellow(f"[{loading_pct}%]")
+    else:
+        indicator = dim("[]")
     path = "/" + "/".join(parts) if parts else "/"
     if total_pages > 1:
         path += "  " + _("p. {current} of {total}").format(current=page + 1, total=total_pages)
-    loading_part = f" {yellow(loading)}" if loading else ""
-    prompt = f"{bold(path)}{loading_part} {bold(cyan('?'))} "
+    prompt = f"{indicator} {bold(path)} {bold(cyan('?'))} "
     sys.stdout.write(prompt)
     sys.stdout.flush()
 
@@ -133,6 +144,7 @@ def format_message_row(
     account_name: str = "",
     error: bool = False,
     preview: str = "",
+    folder: str = "",
 ) -> tuple:
     """Format a message as two or three lines.
 
@@ -162,16 +174,22 @@ def format_message_row(
     date_s = format_date_list(date_str)
     sender_display = _format_sender_with_email(sender, red if error else dim)
 
-    if account_name:
-        acc_s = f"  {dim(truncate(account_name, 10))}"
-    else:
-        acc_s = ""
+    extra_parts = ""
+    if folder:
+        from tep.imap_client import _translate_folder_name
+        fname = _translate_folder_name(folder)
+        if account_name:
+            extra_parts += f"  /{truncate(account_name, 10)}/{truncate(fname, 15)}"
+        else:
+            extra_parts += f"  /{truncate(fname, 20)}"
+    elif account_name:
+        extra_parts += f"  {dim(truncate(account_name, 10))}"
 
     # @ prefix: 2 chars before date column, so date aligns with subject
     if has_attachments:
-        line2 = f"{dim('@')} {date_s}  {sender_display}{acc_s}"
+        line2 = f"{dim('@')} {date_s}  {sender_display}{extra_parts}"
     else:
-        line2 = f"  {date_s}  {sender_display}{acc_s}"
+        line2 = f"  {date_s}  {sender_display}{extra_parts}"
 
     if preview:
         preview_s = truncate(sanitize(preview), width - 5)

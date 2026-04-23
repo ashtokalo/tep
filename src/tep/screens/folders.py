@@ -79,7 +79,7 @@ class FoldersScreen(Screen):
             return
         self._bg_loading = True
         key = ("folders", self.account_id)
-        bg.submit(key, self._fetch_folders_bg, client)
+        bg.submit_imap(key, self.account_id, self._fetch_folders_bg, client)
 
     def _fetch_folders_bg(self, client):
         """Runs in background thread."""
@@ -133,7 +133,7 @@ class FoldersScreen(Screen):
         else:
             render_list_items(rows)
 
-        render_hint(self.get_hint(), self.get_loading_text())
+        render_hint(self.get_hint())
 
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():

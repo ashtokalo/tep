@@ -115,13 +115,19 @@ def _clean_preview(text: str) -> str:
     text = re.sub(r'\]\([^)]*\)', '', text)
     text = re.sub(r'\([^)]*https?://[^)]*\)', '', text)
     text = re.sub(r'https?://\S+', '', text)
-    # Remove zero-width spaces and other invisible chars
-    text = re.sub(r'[\u200b\u200c\u200d\u2060\ufeff]', '', text)
+    # Remove zero-width and invisible chars (used by marketing emails for padding)
+    text = re.sub(
+        r'[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5'
+        r'\u180e\u2000-\u200f\u202a-\u202f\u205f-\u2064'
+        r'\u2066-\u206f\u2800\u3000\u3164\ufeff\uffa0'
+        r'\U000e0001-\U000e007f]+', ' ', text)
     # Remove repeated punctuation/decorators
     text = re.sub(r'[_*~]{2,}', '', text)
     text = re.sub(r'-{3,}', '', text)
     text = re.sub(r'={3,}', '', text)
-    return text
+    # Collapse multiple spaces
+    text = re.sub(r'  +', ' ', text)
+    return text.strip()
 
 
 def _has_attachments(bodystructure: str) -> bool:
@@ -523,53 +529,58 @@ class ImapClient:
     def search_thread(self, folder_name: str,
                       message_ids: list[str]) -> list[bytes]:
         """Find related messages by Message-ID, In-Reply-To, References.
-        Uses IMAP THREAD REFERENCES if available, falls back to HEADER search.
-        Returns UIDs."""
+        Uses IMAP THREAD REFERENCES if available, falls back to OR HEADER search."""
         if not message_ids or not self._conn:
             return []
         self.select_folder(folder_name)
-
         if self.has_thread_references:
             uids = self._search_thread_native(message_ids)
             if uids is not None:
                 return uids
-
         return self._search_thread_header(message_ids)
 
     def _search_thread_native(self, message_ids: list[str]) -> list[bytes] | None:
         """Use IMAP THREAD REFERENCES to find thread members.
         Returns UIDs or None on failure (caller should fallback)."""
         try:
-            # Build OR criteria to find messages related to any of the IDs
             clean_ids = []
             for mid in message_ids:
                 mid = mid.strip().strip("<>")
                 if mid:
                     clean_ids.append(mid)
             if not clean_ids:
-                return []
+                return None
 
-            # Build search criteria: find messages with any of these IDs
-            # in Message-ID, References, or In-Reply-To
             criteria = self._build_thread_search_criteria(clean_ids)
 
             # UID THREAD REFERENCES UTF-8 <criteria>
             status, data = self._conn.uid(
                 "THREAD", "REFERENCES", "UTF-8", *criteria)
             if status != "OK" or not data or not data[0]:
-                return []
+                return None  # fallback to HEADER search
 
-            # Parse s-expression response: "(1 2 (3 4)) (5 6)" → flat UID list
             raw = data[0].decode() if isinstance(data[0], bytes) else str(data[0])
-            return self._parse_thread_response(raw)
+            uids = self._parse_thread_response(raw)
+            # Only trust THREAD result if it found something;
+            # empty = server may not have parsed criteria properly
+            return uids if uids else None
         except Exception as e:
             logger.debug("THREAD REFERENCES failed, falling back: %s", e)
-            return None  # signal fallback
+            return None
 
-    def _build_thread_search_criteria(self, clean_ids: list[str]) -> list[str]:
-        """Build IMAP search criteria to match messages by Message-ID headers."""
-        # For single ID: HEADER Message-ID "id"
-        # For multiple: OR (OR ... ...) (HEADER ...)
+    def _build_thread_search_criteria(self, message_ids: list[str]) -> list[str]:
+        """Build IMAP search criteria to match messages by Message-ID headers.
+        Returns list of tokens for uid() call, or empty list."""
+        clean_ids = []
+        seen = set()
+        for mid in message_ids:
+            mid = mid.strip().strip("<>")
+            if mid and mid not in seen:
+                clean_ids.append(mid)
+                seen.add(mid)
+        if not clean_ids:
+            return []
+
         parts = []
         for mid in clean_ids:
             parts.append(f'HEADER Message-ID "{mid}"')
@@ -594,21 +605,39 @@ class ImapClient:
         return sorted({u.encode() for u in uids}, reverse=True)
 
     def _search_thread_header(self, message_ids: list[str]) -> list[bytes]:
-        """Fallback: search by HEADER fields (N×3 queries)."""
-        all_uids = set()
-        for mid in message_ids:
-            mid = mid.strip().strip("<>")
-            if not mid:
-                continue
-            for header in ("References", "In-Reply-To", "Message-ID"):
-                try:
-                    status, data = self._conn.uid(
-                        "search", None, f'HEADER {header} "{mid}"')
-                    if status == "OK" and data and data[0]:
-                        all_uids.update(data[0].split())
-                except Exception:
-                    pass
-        return sorted(all_uids, reverse=True)
+        """Fallback: search by HEADER fields with OR query."""
+        criteria = self._build_thread_search_criteria(message_ids)
+        if not criteria:
+            return []
+
+        # Try single OR query first
+        try:
+            criteria_str = " ".join(criteria)
+            status, data = self._conn.uid("search", None, criteria_str)
+            if status == "OK" and data and data[0]:
+                return sorted(data[0].split(), reverse=True)
+        except Exception:
+            # Fallback: some servers can't handle deep OR nesting;
+            # try individual queries
+            clean_ids = []
+            seen = set()
+            for mid in message_ids:
+                mid = mid.strip().strip("<>")
+                if mid and mid not in seen:
+                    clean_ids.append(mid)
+                    seen.add(mid)
+            all_uids = set()
+            for mid in clean_ids:
+                for header in ("Message-ID", "References", "In-Reply-To"):
+                    try:
+                        status, data = self._conn.uid(
+                            "search", None, f'HEADER {header} "{mid}"')
+                        if status == "OK" and data and data[0]:
+                            all_uids.update(data[0].split())
+                    except Exception:
+                        pass
+            return sorted(all_uids, reverse=True)
+        return []
 
     def search_text(self, folder_name: str, query: str,
                     constraint_uids: list[bytes] | None = None) -> list[bytes]:

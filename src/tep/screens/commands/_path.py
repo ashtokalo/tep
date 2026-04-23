@@ -67,14 +67,22 @@ def _parse_one(config, connections, path: str) -> MessageRef | None:
     return None
 
 
+_folder_cache: dict[tuple, str] = {}
+
 def _resolve_folder(connections, account_id: int, name_or_idx: str) -> str | None:
-    """Resolve folder by name or index."""
+    """Resolve folder by name or index. Cached per session."""
+    cache_key = (account_id, name_or_idx)
+    if cache_key in _folder_cache:
+        return _folder_cache[cache_key]
     client = connections.get(account_id)
     if not client:
         return None
     try:
         from tep.services.resolve import resolve_folder
-        return resolve_folder(client, name_or_idx)
+        raw = resolve_folder(client, name_or_idx)
+        if raw:
+            _folder_cache[cache_key] = raw
+        return raw
     except Exception:
         return None
 
