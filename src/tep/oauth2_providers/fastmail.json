@@ -1,0 +1,11 @@
+{
+  "name": "FastMail",
+  "auth_url": "https://api.fastmail.com/oauth/authorize",
+  "token_url": "https://api.fastmail.com/oauth/refresh",
+  "client_id": "35f141ae",
+  "client_secret": "",
+  "scope": "urn:ietf:params:jmap:mail https://www.fastmail.com/dev/protocol-imap https://www.fastmail.com/dev/protocol-smtp",
+  "redirect_port": 8425,
+  "extra_params": {},
+  "imap_servers": ["imap.fastmail.com"]
+}

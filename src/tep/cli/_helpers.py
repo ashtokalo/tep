@@ -48,10 +48,23 @@ def connect_all(config: Config) -> dict[int, ImapClient]:
     connections = {}
     for acc in config.accounts:
         aid = acc.get("id", 0)
+        if acc.get("auth_method") != "oauth2" and not acc.get("password"):
+            print(_("Connection error to {name}: {err}").format(
+                      name=acc.get("name", "?"), err=_("password not set")),
+                  file=sys.stderr)
+            continue
+        if acc.get("auth_method") == "oauth2" and not acc.get("oauth2_token_cmd"):
+            print(_("Connection error to {name}: {err}").format(
+                      name=acc.get("name", "?"),
+                      err=_("OAuth2 token command not set")),
+                  file=sys.stderr)
+            continue
         client = ImapClient()
         err = client.connect(
             acc["imap_server"], int(acc.get("imap_port", 993)),
             acc["login"], acc["password"],
+            auth_method=acc.get("auth_method", "password"),
+            oauth2_token_cmd=acc.get("oauth2_token_cmd", ""),
         )
         if not err:
             connections[aid] = client

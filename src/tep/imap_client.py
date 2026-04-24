@@ -19,6 +19,33 @@ def _decode_header(value: str | None) -> str:
     return decode_header(value)
 
 
+def _decode_imap_utf7(data: bytes) -> str:
+    """Decode IMAP modified UTF-7 (RFC 3501 §5.1.3).
+    '&' is the shift character (not '+'), '&-' is literal '&'."""
+    s = data.decode("ascii", errors="replace")
+    result = []
+    i = 0
+    while i < len(s):
+        if s[i] == "&":
+            j = s.index("-", i + 1) if "-" in s[i + 1:] else len(s)
+            if j == i + 1:
+                # &- = literal &
+                result.append("&")
+            else:
+                # Convert modified UTF-7 to standard UTF-7:
+                # & → +, comma → / (different base64 alphabet)
+                encoded = "+" + s[i + 1:j].replace(",", "/")
+                try:
+                    result.append(encoded.encode("ascii").decode("utf-7"))
+                except Exception:
+                    result.append(s[i:j + 1])
+            i = j + 1
+        else:
+            result.append(s[i])
+            i += 1
+    return "".join(result)
+
+
 def _parse_folder_line(line: bytes) -> tuple[str | None, str]:
     """Parse folder name and delimiter from IMAP LIST response line.
     Returns (name, delimiter). delimiter defaults to '.' if not parsed."""
@@ -26,9 +53,9 @@ def _parse_folder_line(line: bytes) -> tuple[str | None, str]:
     match = re.match(rb'\(.*?\)\s+"?(.)"?\s+("?)(.+?)\2$', line)
     if match:
         delimiter = match.group(1).decode("ascii", errors="replace")
-        name = match.group(3)
+        name = match.group(3).strip()
         try:
-            return name.decode("utf-7").replace("&", "+").rstrip(), delimiter
+            return _decode_imap_utf7(name), delimiter
         except Exception:
             try:
                 return name.decode("utf-8"), delimiter
@@ -266,6 +293,8 @@ class ImapClient:
         self._port: int = 993
         self._login: str = ""
         self._password: str = ""
+        self._auth_method: str = "password"  # "password" or "oauth2"
+        self._oauth2_token_cmd: str = ""
         self._delimiter: str = ""  # folder hierarchy delimiter (. / |)
         self._capabilities: set[str] = set()
 
@@ -290,10 +319,13 @@ class ImapClient:
         """Reconnect using stored credentials. Returns error or None."""
         if not self._server or not self._login:
             return _("No credentials for reconnection")
-        return self.connect(self._server, self._port, self._login, self._password)
+        return self.connect(self._server, self._port, self._login,
+                            self._password, auth_method=self._auth_method,
+                            oauth2_token_cmd=self._oauth2_token_cmd)
 
     def connect(self, server: str, port: int, login: str, password: str,
-                timeout: int = 15) -> str | None:
+                timeout: int = 15, auth_method: str = "password",
+                oauth2_token_cmd: str = "") -> str | None:
         """Connect and login. Returns error message or None on success."""
         try:
             import socket
@@ -305,11 +337,16 @@ class ImapClient:
             finally:
                 socket.setdefaulttimeout(prev_timeout)
             self._conn.socket().settimeout(timeout)
-            self._conn.login(login, password)
+            if auth_method == "oauth2" and oauth2_token_cmd:
+                self._xoauth2_login(login, oauth2_token_cmd)
+            else:
+                self._conn.login(login, password)
             self._server = server
             self._port = port
             self._login = login
             self._password = password
+            self._auth_method = auth_method
+            self._oauth2_token_cmd = oauth2_token_cmd
             # Cache capabilities (available after login)
             try:
                 status, data = self._conn.capability()
@@ -325,6 +362,17 @@ class ImapClient:
         except Exception as e:
             self._conn = None
             return _("Connection error: {e}").format(e=e)
+
+    def _xoauth2_login(self, login: str, token_cmd: str):
+        """Authenticate via XOAUTH2 SASL mechanism (RFC 7628)."""
+        from tep.crypto import run_password_cmd_ex
+        token, detail = run_password_cmd_ex(token_cmd)
+        if not token:
+            msg = detail or "token command returned empty"
+            raise imaplib.IMAP4.error(msg)
+        auth_string = f"user={login}\x01auth=Bearer {token}\x01\x01"
+        self._conn.authenticate("XOAUTH2",
+                                lambda challenge: auth_string.encode())
 
     def disconnect(self):
         if self._conn:

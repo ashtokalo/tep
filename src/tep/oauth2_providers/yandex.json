@@ -1,0 +1,12 @@
+{
+  "name": "Yandex",
+  "auth_url": "https://oauth.yandex.ru/authorize",
+  "token_url": "https://oauth.yandex.ru/token",
+  "client_id": "7801f575ec194e399e1a09dc4f3dc55e",
+  "client_secret": "b8a10a5b5bfe46b29937ae728a24429e",
+  "scope": "mail:imap_full mail:smtp",
+  "redirect_port": 0,
+  "redirect_uri": "https://oauth.yandex.ru/verification_code",
+  "extra_params": {"force_confirm": "yes"},
+  "imap_servers": ["imap.yandex.ru", "imap.yandex.com"]
+}

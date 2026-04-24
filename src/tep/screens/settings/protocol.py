@@ -9,6 +9,15 @@ from tep.screens.base import Screen, ScreenResult
 from tep.utils import dim, green, red, yellow
 
 
+def _get_oauth2_servers() -> dict[str, str]:
+    """IMAP server → OAuth2 provider mapping (loaded from provider configs)."""
+    try:
+        from tep.oauth2 import IMAP_SERVER_MAP
+        return IMAP_SERVER_MAP
+    except Exception:
+        return {}
+
+
 class _ProtocolSettingsBase(Screen):
     """Base class for protocol-specific settings (IMAP/SMTP).
     Subclasses set class attributes to parameterize behavior."""
@@ -44,24 +53,35 @@ class _ProtocolSettingsBase(Screen):
         else:
             login_status = login_val
             login_label = _("Login")
-        cmd_status = a.get(self._password_cmd_field, "") or dim(_("(not set)"))
-        if self._password_optional:
-            pw_status = (green(_("set")) if a.get(self._password_field)
-                         else dim(_("(uses shared)")))
-            cmd_label = _("Password command (opt.)")
-            pw_label = _("Password (opt.)")
-        else:
-            pw_status = green(_("set")) if a.get(self._password_field) else dim(_("(none)"))
-            cmd_label = _("Password command")
-            pw_label = _("Password")
+
+        auth = a.get("auth_method", "password")
+        auth_label = "OAuth2" if auth == "oauth2" else _("password")
+
         rows = [
             _("Server: {value}").format(value=a.get(self._server_field, '')),
             _("Port: {value}").format(value=a.get(self._port_field, self._default_port)),
             f"{login_label}: {login_status}",
-            f"{cmd_label}: {cmd_status}",
-            f"{pw_label}: {pw_status}",
-            _("Test connection"),
+            _("Auth: {method}").format(method=auth_label),
         ]
+
+        if auth == "oauth2":
+            token_cmd = a.get("oauth2_token_cmd", "") or dim(_("(not set)"))
+            rows.append(_("Token command: {value}").format(value=token_cmd))
+        else:
+            cmd_status = a.get(self._password_cmd_field, "") or dim(_("(not set)"))
+            if self._password_optional:
+                pw_status = (green(_("set")) if a.get(self._password_field)
+                             else dim(_("(uses shared)")))
+                cmd_label = _("Password command (opt.)")
+                pw_label = _("Password (opt.)")
+            else:
+                pw_status = green(_("set")) if a.get(self._password_field) else dim(_("(none)"))
+                cmd_label = _("Password command")
+                pw_label = _("Password")
+            rows.append(f"{cmd_label}: {cmd_status}")
+            rows.append(f"{pw_label}: {pw_status}")
+
+        rows.append(_("Test connection"))
         render_list_items(rows)
         render_hint(self.get_hint())
 
@@ -73,11 +93,78 @@ class _ProtocolSettingsBase(Screen):
         if key == "2":
             return self._edit_login()
         if key == "3":
-            return self._edit_password_cmd()
-        if key == "4":
-            return self._edit_password()
-        if key == "5":
-            return self._test_connection()
+            return self._cycle_auth_method()
+
+        auth = self._acc.get("auth_method", "password")
+        if auth == "oauth2":
+            if key == "4":
+                return self._edit_token_cmd()
+            if key == "5":
+                return self._test_connection()
+        else:
+            if key == "4":
+                return self._edit_password_cmd()
+            if key == "5":
+                return self._edit_password()
+            if key == "6":
+                return self._test_connection()
+        return ScreenResult.none()
+
+    def _cycle_auth_method(self) -> ScreenResult:
+        current = self._acc.get("auth_method", "password")
+        new_method = "oauth2" if current != "oauth2" else "password"
+        self._acc["auth_method"] = new_method
+        # Auto-prefill token command for known providers
+        if new_method == "oauth2" and not self._acc.get("oauth2_token_cmd"):
+            cmd = self._suggest_token_cmd()
+            if cmd:
+                self._acc["oauth2_token_cmd"] = cmd
+        self.config.save()
+        return ScreenResult.none()
+
+    def _suggest_token_cmd(self) -> str:
+        """Suggest oauth2_token_cmd based on IMAP server."""
+        imap_server = self._acc.get("imap_server", "").lower()
+        provider = _get_oauth2_servers().get(imap_server)
+        if not provider:
+            return ""
+        login = self._acc.get("login", "")
+        if not login:
+            return ""
+        import secrets
+        secret = secrets.token_urlsafe(16)  # 22 chars
+        return f"tep oauth {provider} {login} {secret}"
+
+    def _edit_token_cmd(self) -> ScreenResult:
+        writeln(dim(_("Shell command that prints OAuth2 access token to stdout.")))
+        writeln(dim(_("Example: tep oauth gmail user@gmail.com")))
+        prefill = self._acc.get("oauth2_token_cmd", "")
+        if not prefill:
+            prefill = self._suggest_token_cmd()
+        v = read_input_cooked(
+            _("Token command: "),
+            prefill=prefill)
+        if v is None:
+            return ScreenResult.none()
+        v = v.strip()
+        if v:
+            self._acc["oauth2_token_cmd"] = v
+            self.config.save()
+            writeln(_("Running token command..."))
+            from tep.crypto import run_token_cmd_interactive
+            token, error = run_token_cmd_interactive(v)
+            if token:
+                writeln(green(_("Command saved, token obtained.")))
+            else:
+                if error:
+                    writeln(red(error))
+                writeln(red(_("Command saved, but token not obtained — check the command.")))
+            from tep.input import confirm
+            confirm(_("Press Enter"))
+        else:
+            self._acc.pop("oauth2_token_cmd", None)
+            writeln(_("Command cleared."))
+            self.config.save()
         return ScreenResult.none()
 
     def _edit_server(self) -> ScreenResult:
@@ -190,6 +277,22 @@ class _ProtocolSettingsBase(Screen):
             writeln(_("Saved."))
         return ScreenResult.none()
 
+    def _run_oauth_setup(self) -> bool:
+        """Run OAuth2 token command interactively. Returns True if token obtained."""
+        token_cmd = self._acc.get("oauth2_token_cmd", "")
+        if not token_cmd:
+            writeln(red(_("OAuth2 token command not set")))
+            return False
+        writeln(_("Running OAuth2 setup..."))
+        from tep.crypto import run_token_cmd_interactive
+        token, error = run_token_cmd_interactive(token_cmd)
+        if token:
+            writeln(green(_("Token obtained.")))
+            return True
+        if error:
+            writeln(red(error))
+        return False
+
     def _test_connection(self) -> ScreenResult:
         """Subclass must override this."""
         raise NotImplementedError
@@ -215,15 +318,28 @@ class ImapSettingsScreen(_ProtocolSettingsBase):
     def _test_connection(self) -> ScreenResult:
         a = self._acc
         writeln(_("Testing IMAP..."))
-        imap = ImapClient()
-        err = imap.connect(a["imap_server"], int(a.get("imap_port", 993)),
-                           a.get("login", ""), a.get("password", ""))
+        err = self._try_imap_connect()
+        if err and a.get("auth_method") == "oauth2":
+            writeln(red(f"IMAP: {err}"))
+            if self._run_oauth_setup():
+                writeln(_("Retrying IMAP..."))
+                err = self._try_imap_connect()
         if err:
             writeln(red(f"IMAP: {err}"))
         else:
             writeln(green("IMAP: OK"))
-            imap.disconnect()
         return ScreenResult.none()
+
+    def _try_imap_connect(self) -> str | None:
+        a = self._acc
+        imap = ImapClient()
+        err = imap.connect(a["imap_server"], int(a.get("imap_port", 993)),
+                           a.get("login", ""), a.get("password", ""),
+                           auth_method=a.get("auth_method", "password"),
+                           oauth2_token_cmd=a.get("oauth2_token_cmd", ""))
+        if not err:
+            imap.disconnect()
+        return err
 
 
 class SmtpSettingsScreen(_ProtocolSettingsBase):
@@ -241,16 +357,28 @@ class SmtpSettingsScreen(_ProtocolSettingsBase):
     _password_optional = True
 
     def _test_connection(self) -> ScreenResult:
-        from tep.config import get_smtp_credentials
-        from tep.smtp_client import SmtpClient
         a = self._acc
-        smtp_login, smtp_password = get_smtp_credentials(a)
         writeln(_("Testing SMTP..."))
-        smtp = SmtpClient()
-        err = smtp.test_connection(a["smtp_server"], int(a.get("smtp_port", 587)),
-                                   smtp_login, smtp_password)
+        err = self._try_smtp_connect()
+        if err and a.get("auth_method") == "oauth2":
+            writeln(red(f"SMTP: {err}"))
+            if self._run_oauth_setup():
+                writeln(_("Retrying SMTP..."))
+                err = self._try_smtp_connect()
         if err:
             writeln(red(f"SMTP: {err}"))
         else:
             writeln(green("SMTP: OK"))
+
+    def _try_smtp_connect(self) -> str | None:
+        from tep.config import get_smtp_credentials
+        from tep.smtp_client import SmtpClient
+        a = self._acc
+        smtp_login, smtp_password = get_smtp_credentials(a)
+        smtp = SmtpClient()
+        return smtp.test_connection(
+            a["smtp_server"], int(a.get("smtp_port", 587)),
+            smtp_login, smtp_password,
+            auth_method=a.get("auth_method", "password"),
+            oauth2_token_cmd=a.get("oauth2_token_cmd", ""))
         return ScreenResult.none()

@@ -99,17 +99,34 @@ class NewMessagesScreen(Screen):
         if key[0] == "new_messages" and len(key) == 2:
             aid = key[1]
             self._bg_pending.discard(aid)
+
+            # UIDs that were shown as unread from cache
+            old_uids = {item[0].uid for item in self._messages
+                        if item[1] == aid}
+            # Fresh unseen UIDs from server
+            fresh_uids = {m.uid for m, *_ in result} if result else set()
+
+            # UIDs no longer unseen — update cache to mark as read
+            stale_uids = old_uids - fresh_uids
+            if stale_uids and self.cache:
+                from tep.cache import _crypto_params
+                salt, enc = _crypto_params(self.config)
+                for uid in stale_uids:
+                    # Find the cached entry and update unread=False
+                    cached = self.cache.get_messages_by_uids(
+                        aid, "INBOX", [uid], salt=salt)
+                    if uid in cached:
+                        m = cached[uid]
+                        m["unread"] = False
+                        self.cache.set_messages(aid, "INBOX", [m],
+                                                salt=salt, encrypt=enc)
+
+            # Replace displayed messages for this account
+            self._messages = [
+                item for item in self._messages if item[1] != aid]
             if result:
-                # Remove old entries for this account, add fresh
-                self._messages = [
-                    item for item in self._messages if item[1] != aid]
                 self._messages.extend(result)
-                self._messages.sort(key=lambda x: _parse_date(x[0].date), reverse=True)
-                self.total_pages = max(1, math.ceil(
-                    len(self._messages) / PAGE_SIZE))
-                if self.page >= self.total_pages:
-                    self.page = max(0, self.total_pages - 1)
-                # Cache
+                # Cache fresh headers
                 if self.cache:
                     from tep.cache import _crypto_params
                     salt, enc = _crypto_params(self.config)
@@ -122,6 +139,11 @@ class NewMessagesScreen(Screen):
                              "size": msg.size,
                              "preview": getattr(msg, "preview", "")}
                         ], salt=salt, encrypt=enc)
+            self._messages.sort(key=lambda x: _parse_date(x[0].date), reverse=True)
+            self.total_pages = max(1, math.ceil(
+                len(self._messages) / PAGE_SIZE))
+            if self.page >= self.total_pages:
+                self.page = max(0, self.total_pages - 1)
             return True
         return False
 

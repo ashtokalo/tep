@@ -56,10 +56,15 @@ class AccountsSettingsScreen(Screen):
             writeln(_("Cancelled."))
             return ScreenResult.none()
 
-        password = read_password(_("Password: "))
-        if not password:
+        password = read_password(_("Password (Enter for OAuth2): "))
+        if password is None:
             writeln(_("Cancelled."))
             return ScreenResult.none()
+        password = password or ""
+        use_oauth2 = not password
+
+        if use_oauth2:
+            writeln(dim(_("OAuth2 mode — password not needed.")))
 
         imap_srv, imap_port, smtp_srv, smtp_port = guess_servers(login)
 
@@ -88,25 +93,27 @@ class AccountsSettingsScreen(Screen):
         if v:
             smtp_port = v
 
-        # Test connection
-        writeln(_("Testing connection..."))
-        imap = ImapClient()
-        err = imap.connect(imap_srv, int(imap_port), login, password)
-        if err:
-            writeln(red(f"IMAP: {err}"))
-            if not confirm(_("Save account despite error? (y/n)")):
+        # OAuth2: suggest and edit token command
+        oauth2_token_cmd = ""
+        if use_oauth2:
+            from tep.screens.settings.protocol import _get_oauth2_servers
+            import secrets as _secrets
+            provider = _get_oauth2_servers().get(imap_srv.lower(), "")
+            if provider:
+                secret = _secrets.token_urlsafe(16)
+                suggested = f"tep oauth {provider} {login} {secret}"
+            else:
+                suggested = ""
+            writeln(dim(_("Token command for OAuth2 authentication.")))
+            v = read_input_cooked(_("Token command: "), prefill=suggested)
+            if v is None:
                 writeln(_("Cancelled."))
                 return ScreenResult.none()
-        else:
-            writeln(green("IMAP: OK"))
-            imap.disconnect()
-
-        smtp = SmtpClient()
-        err = smtp.test_connection(smtp_srv, int(smtp_port), login, password)
-        if err:
-            writeln(red(f"SMTP: {err}"))
-        else:
-            writeln(green("SMTP: OK"))
+            oauth2_token_cmd = v.strip()
+            if not oauth2_token_cmd:
+                writeln(red(_("Token command is required for OAuth2.")))
+                writeln(_("Cancelled."))
+                return ScreenResult.none()
 
         account = {
             "name": name,
@@ -117,6 +124,54 @@ class AccountsSettingsScreen(Screen):
             "login": login,
             "password": password,
         }
+        if use_oauth2:
+            account["auth_method"] = "oauth2"
+            account["oauth2_token_cmd"] = oauth2_token_cmd
+
+        # Test connection
+        if use_oauth2:
+            writeln(_("Running OAuth2 setup..."))
+            from tep.crypto import run_token_cmd_interactive
+            token, error = run_token_cmd_interactive(oauth2_token_cmd)
+            if token:
+                writeln(green(_("Token obtained.")))
+                # Test IMAP with token
+                writeln(_("Testing IMAP..."))
+                imap = ImapClient()
+                err = imap.connect(imap_srv, int(imap_port), login, "",
+                                   auth_method="oauth2",
+                                   oauth2_token_cmd=oauth2_token_cmd)
+                if err:
+                    writeln(red(f"IMAP: {err}"))
+                else:
+                    writeln(green("IMAP: OK"))
+                    imap.disconnect()
+            else:
+                if error:
+                    writeln(red(error))
+                writeln(yellow(_("OAuth2 setup incomplete — "
+                                 "configure later in account settings.")))
+        elif password:
+            writeln(_("Testing connection..."))
+            imap = ImapClient()
+            err = imap.connect(imap_srv, int(imap_port), login, password)
+            if err:
+                writeln(red(f"IMAP: {err}"))
+                if not confirm(_("Save account despite error? (y/n)")):
+                    writeln(_("Cancelled."))
+                    return ScreenResult.none()
+            else:
+                writeln(green("IMAP: OK"))
+                imap.disconnect()
+
+            smtp = SmtpClient()
+            err = smtp.test_connection(smtp_srv, int(smtp_port), login,
+                                       password)
+            if err:
+                writeln(red(f"SMTP: {err}"))
+            else:
+                writeln(green("SMTP: OK"))
+
         self.config.add_account(account)
         writeln(green(_('Account "{name}" created.').format(name=name)))
         return ScreenResult.none()

@@ -1,0 +1,12 @@
+{
+  "name": "AOL",
+  "auth_url": "https://api.login.aol.com/oauth2/request_auth",
+  "token_url": "https://api.login.aol.com/oauth2/get_token",
+  "client_id": "dj0yJmk9MGNoTTQ0SjhIN1dSJmQ9WVdrOVdIVnFkVVp2UkZNbWNHbzlNQT09JnM9Y29uc3VtZXJzZWNyZXQmc3Y9MCZ4PTNm",
+  "client_secret": "",
+  "scope": "mail-w",
+  "redirect_port": 0,
+  "redirect_uri": "https://127.0.0.1",
+  "extra_params": {},
+  "imap_servers": ["imap.aol.com"]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Google (Gmail)",
+  "auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
+  "token_url": "https://oauth2.googleapis.com/token",
+  "client_id": "406964657835-aq8lmia8j95dhl1a2bvharmfk3t1hgqj.apps.googleusercontent.com",
+  "client_secret": "kSmqreRr0qwBWJgbf5Y-PjSU",
+  "scope": "https://mail.google.com/",
+  "redirect_port": 8420,
+  "extra_params": {"access_type": "offline", "prompt": "consent"},
+  "imap_servers": ["imap.gmail.com", "imap.googlemail.com", "imap.google.com"]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Zoho Mail",
+  "auth_url": "https://accounts.zoho.com/oauth/v2/auth",
+  "token_url": "https://accounts.zoho.com/oauth/v2/token",
+  "client_id": "1000.R3V0PRCBV9ONX3VFUXSH2RYHZG4Y9Q",
+  "client_secret": "38fc19d7e4b7a9a6f82576466ffa72eb590d14e07e",
+  "scope": "ZohoMail.accounts.READ ZohoMail.messages.ALL",
+  "redirect_port": 8423,
+  "extra_params": {"access_type": "offline", "prompt": "consent"},
+  "register_url": "https://api-console.zoho.com/",
+  "imap_servers": ["imap.zoho.com", "imappro.zoho.com"]
+}

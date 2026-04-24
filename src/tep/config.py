@@ -204,6 +204,10 @@ class Config:
         from tep.crypto import decrypt, run_password_cmd
 
         for acc in self.accounts:
+            # OAuth2 accounts don't need password resolution
+            if acc.get("auth_method") == "oauth2":
+                acc["password"] = ""
+                continue
             # Main IMAP/SMTP password
             cmd = acc.get("password_cmd")
             if cmd:

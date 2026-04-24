@@ -2,6 +2,49 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.3.0] - 2026-04-24
+
+### OAuth2 authentication
+- **`tep oauth <provider> <email> <secret>`** — standalone OAuth2 token helper.
+  Authorization code flow with PKCE (RFC 7636), localhost redirect or manual
+  code entry, QR code for remote/headless servers, URL shortening for smaller
+  QR, SSH port forwarding hint, interactive URL/code input with readline.
+- **8 providers** configured via JSON files in `oauth2_providers/`:
+  - **Gmail** — built-in (Thunderbird's client_id), localhost redirect
+  - **Yandex** — built-in (registered), verification code page
+  - **Mail.ru** — built-in (registered), localhost redirect (ports 8423-8523)
+  - **Yahoo** — built-in (Thunderbird's client_id), manual URL paste
+  - **AOL** — built-in (Thunderbird's client_id), manual URL paste
+  - **FastMail** — built-in (Thunderbird's client_id), localhost redirect
+  - **Zoho** — built-in (registered), verification code page
+  - **Microsoft** — user registers app at Azure Portal
+- **Provider auto-detection**: IMAP server → provider mapping from JSON configs.
+  Token command auto-filled when creating/editing account with known provider.
+- **Encrypted token storage**: tokens encrypted with per-account secret
+  (XOR + SHA-256 + base64) in `~/.config/tep/oauth2/`.
+- **User-provided credentials**: providers without built-in client_id prompt
+  for app registration (Client ID / Client Secret) on first use. Credentials
+  stored in `~/.config/tep/oauth2/<provider>_creds.json`.
+- **XOAUTH2 SASL**: `ImapClient._xoauth2_login()` and `SmtpClient._smtp_auth()`
+  support XOAUTH2 mechanism for both IMAP and SMTP.
+- **Interactive setup from settings**: test connection triggers OAuth2 setup
+  if token missing. Full terminal handoff to subprocess (clear screen, cooked
+  mode, readline input). Falls back gracefully if HTTP server can't bind port.
+- **Background safety**: non-interactive calls (from `run_password_cmd`) skip
+  browser/setup, return error. `TEP_SUBPROCESS` / `TEP_OAUTH_INTERACTIVE`
+  env vars prevent terminal corruption.
+- **Account creation flow**: empty password → OAuth2 mode. Auto-suggests
+  token command for known IMAP servers with random secret.
+- **`tep oauth --help`**: localized help from `locale/{lang}/help_oauth.md`
+  with dynamic provider list.
+- **Terminal safety**: `_reset_terminal()` on exit (only direct terminal runs),
+  `_find_free_port()` with 5 retry attempts, `SO_REUSEADDR` on HTTP server.
+
+### IMAP modified UTF-7 decoding
+- `_decode_imap_utf7()` — proper RFC 3501 §5.1.3 decoding for folder names.
+  Handles `&` shift character, `,` → `/` base64 alphabet conversion, `&-`
+  literal ampersand. Fixes garbled folder names on Gmail/Google Workspace.
+
 ## [0.2.8] - 2026-04-22
 
 ### Linked messages (threading)

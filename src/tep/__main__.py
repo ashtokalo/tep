@@ -87,6 +87,10 @@ def main():
     if remaining[0] in CLI_COMMANDS:
         return _cli(remaining, fmt)
 
+    if remaining[0] == "oauth":
+        from tep.oauth2 import main as oauth_main
+        return oauth_main(remaining[1:])
+
     # Not a CLI command — treat as path for interactive mode: tep /1, tep /1/Входящие
     if remaining[0].startswith("/"):
         return _interactive(remaining[0])

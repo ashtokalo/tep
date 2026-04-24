@@ -1,0 +1,12 @@
+{
+  "name": "Microsoft (Outlook/Office365)",
+  "auth_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+  "client_id": "",
+  "client_secret": "",
+  "scope": "offline_access https://outlook.office365.com/IMAP.AccessAsUser.All https://outlook.office365.com/SMTP.Send",
+  "redirect_port": 8421,
+  "extra_params": {"prompt": "consent"},
+  "register_url": "https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps",
+  "imap_servers": ["outlook.office365.com"]
+}

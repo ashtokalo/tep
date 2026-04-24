@@ -79,15 +79,156 @@ def decrypt_bytes(token: bytes, salt_b64: str) -> bytes | None:
 
 def run_password_cmd(cmd: str, timeout: float = 10.0) -> str | None:
     """Resolve a password by running a shell command (mutt-style passwordeval).
-    Returns stdout stripped, or None on failure."""
+    If cmd starts with 'tep ', resolves to the actual tep executable path.
+    Returns stdout stripped, or None on failure. Runs silently (bg mode)."""
     if not cmd:
         return None
+    result = run_password_cmd_ex(cmd, timeout)
+    return result[0]
+
+
+def run_password_cmd_ex(cmd: str, timeout: float = 10.0
+                        ) -> tuple[str | None, str]:
+    """Like run_password_cmd but returns (token_or_None, error_detail).
+    error_detail: first line of stderr or stdout on failure."""
+    if not cmd:
+        return None, ""
+    cmd = _resolve_tep_cmd(cmd)
+    import os as _os
+    env = _os.environ.copy()
+    env["TEP_SUBPROCESS"] = "1"
     try:
-        out = subprocess.check_output(
+        result = subprocess.run(
             cmd, shell=True, timeout=timeout, text=True,
-            stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env,
         )
-        return out.strip()
+        stdout = result.stdout.strip()
+        stderr = result.stderr.strip()
+        if result.returncode == 0 and stdout:
+            return stdout, ""
+        # Error: pick first line from stderr, then stdout
+        detail = ""
+        for src in (stderr, stdout):
+            if src:
+                detail = src.splitlines()[0]
+                break
+        if not detail:
+            detail = f"exit code {result.returncode}" if result.returncode else ""
+        logger.warning("password_cmd failed (%s): %s", cmd, detail)
+        return None, detail
     except Exception as e:
         logger.warning("password_cmd failed (%s): %s", cmd, e)
-        return None
+        return None, str(e)
+
+
+def run_token_cmd_interactive(cmd: str) -> tuple[str | None, str]:
+    """Run OAuth2 token command interactively.
+
+    Fast path (< 2s): command returns token quickly, no screen output.
+    Slow path (>= 2s): clears screen, restores normal terminal,
+    restarts command with full terminal access. Ctrl+C kills it.
+
+    Returns (token_or_None, error_message)."""
+    if not cmd:
+        return None, ""
+    cmd = _resolve_tep_cmd(cmd)
+    import sys, os, signal, termios
+
+    fd = sys.stdin.fileno()
+    try:
+        old_attrs = termios.tcgetattr(fd)
+    except Exception:
+        old_attrs = None
+
+    env = os.environ.copy()
+    env["TEP_OAUTH_INTERACTIVE"] = "1"
+
+    def _kill_proc(proc):
+        """Kill process and all children."""
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def _restore_terminal():
+        if old_attrs:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+            except Exception:
+                pass
+
+    def _set_cooked():
+        """Restore normal terminal mode (echo, line editing, \r\n)."""
+        if not old_attrs:
+            return
+        try:
+            cooked = termios.tcgetattr(fd)
+            # Enable echo, canonical mode, signals (Ctrl+C), output CR-NL
+            cooked[3] |= termios.ECHO | termios.ICANON | termios.ISIG
+            cooked[1] |= termios.OPOST | termios.ONLCR
+            termios.tcsetattr(fd, termios.TCSADRAIN, cooked)
+        except Exception:
+            pass
+
+    # --- Full terminal access ---
+    _set_cooked()
+    sys.stdout.write("\033[2J\033[H")
+    sys.stdout.flush()
+
+    try:
+        proc = subprocess.Popen(
+            cmd, shell=True, text=True,
+            stdout=None,   # → terminal (readline works)
+            stderr=None,   # → terminal (user sees output)
+            stdin=None,    # → terminal (user can interact)
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            proc.wait()
+        except KeyboardInterrupt:
+            _kill_proc(proc)
+            return None, "Interrupted"
+
+        if proc.returncode != 0:
+            return None, f"exit code {proc.returncode}"
+        # Token is saved to file by oauth2 module — read it back
+        # by running the command silently (fast path: just refresh)
+        token = run_password_cmd(cmd)
+        return (token, "") if token else (None, "Token not obtained")
+    except Exception as e:
+        return None, str(e)
+    finally:
+        _restore_terminal()
+
+
+def _resolve_tep_cmd(cmd: str) -> str:
+    """If cmd starts with 'tep ', replace with full path to tep executable."""
+    if not cmd.startswith("tep "):
+        return cmd
+    import sys as _sys
+    import os as _os
+    import shutil as _shutil
+    rest = cmd[3:]  # " oauth gmail ..."
+    # Try sys.argv[0] (how tep was invoked: ./tep, /usr/bin/tep, etc.)
+    tep_path = _sys.argv[0] if _sys.argv else ""
+    if tep_path and _os.path.isfile(tep_path):
+        abspath = _os.path.abspath(tep_path)
+        if _os.access(abspath, _os.X_OK):
+            return abspath + rest
+        # Not executable (e.g. __main__.py) — run via python
+        return f"{_sys.executable} {abspath}" + rest
+    # Try PATH lookup
+    found = _shutil.which("tep")
+    if found:
+        return found + rest
+    # Fallback: python -m tep
+    return f"{_sys.executable} -m tep" + rest

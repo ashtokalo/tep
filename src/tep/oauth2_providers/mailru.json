@@ -1,0 +1,11 @@
+{
+  "name": "Mail.ru",
+  "auth_url": "https://oauth.mail.ru/login",
+  "token_url": "https://oauth.mail.ru/token",
+  "client_id": "019dbef9292876e3b3e7a9651818aa69",
+  "client_secret": "019dbef9292876eda7ab53845c549f50",
+  "scope": "userinfo mail.imap",
+  "redirect_port": 8423,
+  "extra_params": {},
+  "imap_servers": ["imap.mail.ru"]
+}

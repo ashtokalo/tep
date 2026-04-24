@@ -33,6 +33,8 @@ class SmtpClient:
         gpg_attach_key: bool = False,
         in_reply_to: str = "",
         references: str = "",
+        auth_method: str = "password",
+        oauth2_token_cmd: str = "",
     ) -> tuple[str | None, bytes]:
         """Send an email with optional attachments, BCC, priority, read receipt,
         GPG signing/encryption. Returns (error_or_None, message_bytes)."""
@@ -188,12 +190,14 @@ class SmtpClient:
             if port == 465:
                 ctx = ssl.create_default_context()
                 with smtplib.SMTP_SSL(server, port, context=ctx, timeout=30) as smtp:
-                    smtp.login(login, password)
+                    self._smtp_auth(smtp, login, password,
+                                    auth_method, oauth2_token_cmd)
                     smtp.sendmail(envelope_from, all_recipients, msg_bytes)
             else:
                 with smtplib.SMTP(server, port, timeout=30) as smtp:
                     smtp.starttls(context=ssl.create_default_context())
-                    smtp.login(login, password)
+                    self._smtp_auth(smtp, login, password,
+                                    auth_method, oauth2_token_cmd)
                     smtp.sendmail(envelope_from, all_recipients, msg_bytes)
 
             return None, msg_bytes
@@ -203,6 +207,24 @@ class SmtpClient:
             return _("SMTP error: {e}").format(e=e), b""
         except Exception as e:
             return _("Send error: {e}").format(e=e), b""
+
+    @staticmethod
+    def _smtp_auth(smtp, login, password, auth_method, oauth2_token_cmd):
+        """Authenticate with SMTP using password or XOAUTH2."""
+        if auth_method == "oauth2" and oauth2_token_cmd:
+            import base64
+            from tep.crypto import run_password_cmd
+            token = run_password_cmd(oauth2_token_cmd)
+            if not token:
+                raise smtplib.SMTPAuthenticationError(
+                    535, b"OAuth2 token command returned empty")
+            auth_string = f"user={login}\x01auth=Bearer {token}\x01\x01"
+            encoded = base64.b64encode(auth_string.encode()).decode()
+            code, resp = smtp.docmd("AUTH", "XOAUTH2 " + encoded)
+            if code not in (235, 334):
+                raise smtplib.SMTPAuthenticationError(code, resp)
+        else:
+            smtp.login(login, password)
 
     def send_and_save(self, config_account: dict, imap_client,
                       to_addrs: list[str], cc_addrs: list[str],
@@ -235,6 +257,8 @@ class SmtpClient:
             gpg_sign=gpg_sign, gpg_encrypt=gpg_encrypt, gpg_key=gpg_key,
             gpg_attach_key=gpg_attach_key,
             in_reply_to=in_reply_to, references=references,
+            auth_method=config_account.get("auth_method", "password"),
+            oauth2_token_cmd=config_account.get("oauth2_token_cmd", ""),
         )
         if err:
             return err
@@ -245,17 +269,21 @@ class SmtpClient:
                 logger.warning("Sent but failed to save: %s", save_err)
         return None
 
-    def test_connection(self, server: str, port: int, login: str, password: str) -> str | None:
+    def test_connection(self, server: str, port: int, login: str, password: str,
+                        auth_method: str = "password",
+                        oauth2_token_cmd: str = "") -> str | None:
         """Test SMTP connection. Returns error or None."""
         try:
             if port == 465:
                 ctx = ssl.create_default_context()
                 with smtplib.SMTP_SSL(server, port, context=ctx, timeout=30) as smtp:
-                    smtp.login(login, password)
+                    self._smtp_auth(smtp, login, password,
+                                    auth_method, oauth2_token_cmd)
             else:
                 with smtplib.SMTP(server, port, timeout=30) as smtp:
                     smtp.starttls(context=ssl.create_default_context())
-                    smtp.login(login, password)
+                    self._smtp_auth(smtp, login, password,
+                                    auth_method, oauth2_token_cmd)
             return None
         except Exception as e:
             return _("SMTP error: {e}").format(e=e)

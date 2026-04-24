@@ -83,8 +83,11 @@ class App:
             aid = acc.get("id", 0)
             if aid in self.connections:
                 continue
-            if not acc.get("password"):
+            if acc.get("auth_method") != "oauth2" and not acc.get("password"):
                 self.connection_errors[aid] = _("password not set")
+                continue
+            if acc.get("auth_method") == "oauth2" and not acc.get("oauth2_token_cmd"):
+                self.connection_errors[aid] = _("OAuth2 token command not set")
                 continue
             key = ("connect", aid)
             self.bg.submit(key, self._connect_one, acc)
@@ -96,6 +99,8 @@ class App:
         err = client.connect(
             acc["imap_server"], int(acc.get("imap_port", 993)),
             acc["login"], acc["password"],
+            auth_method=acc.get("auth_method", "password"),
+            oauth2_token_cmd=acc.get("oauth2_token_cmd", ""),
         )
         return {"account_id": aid, "client": client if not err else None,
                 "error": err, "name": acc.get("name", "?")}
@@ -167,6 +172,8 @@ class App:
         err = client.connect(
             acc["imap_server"], int(acc.get("imap_port", 993)),
             acc["login"], acc["password"],
+            auth_method=acc.get("auth_method", "password"),
+            oauth2_token_cmd=acc.get("oauth2_token_cmd", ""),
         )
         if err:
             logger.error("sync connect failed for %s: %s", acc.get("name"), err)

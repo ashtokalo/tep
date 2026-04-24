@@ -1,0 +1,12 @@
+{
+  "name": "Yahoo",
+  "auth_url": "https://api.login.yahoo.com/oauth2/request_auth",
+  "token_url": "https://api.login.yahoo.com/oauth2/get_token",
+  "client_id": "dj0yJmk9WVZUaWRNUUZSQTBNJmQ9WVdrOVNqbHJUMGhtTkU4bWNHbzlNQT09JnM9Y29uc3VtZXJzZWNyZXQmc3Y9MCZ4PTgz",
+  "client_secret": "",
+  "scope": "mail-w",
+  "redirect_port": 0,
+  "redirect_uri": "https://127.0.0.1",
+  "extra_params": {},
+  "imap_servers": ["imap.mail.yahoo.com"]
+}
