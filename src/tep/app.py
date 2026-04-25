@@ -141,8 +141,10 @@ class App:
             acc = self.config.get_account(aid)
             if acc:
                 self._idle.start_one(acc, self._on_new_mail)
-            # Proactive sync: folders + INBOX right after connect
-            self._sync_account(aid)
+            # Proactive sync in daemon thread (doesn't block worker pool)
+            import threading as _t
+            _t.Thread(target=self._sync_one_thread, args=(aid, acc),
+                      daemon=True).start()
             # Invalidate screens that were waiting for this connection
             for screen in self._stack:
                 if getattr(screen, "account_id", None) == aid:
@@ -155,16 +157,49 @@ class App:
                     if hasattr(screen, "invalidate"):
                         screen.invalidate()
 
-    def _sync_account(self, aid: int):
-        """Start background sync for an account: folders + INBOX UIDs + page 1 headers.
-        Uses a SEPARATE IMAP connection to avoid conflicts with IDLE."""
-        acc = self.config.get_account(aid)
-        if not acc or not acc.get("password"):
-            return
-        key = ("sync", aid)
-        if self.bg.is_pending(key):
-            return
-        self.bg.submit(key, self._sync_account_bg, aid, acc)
+    def _sync_one_thread(self, aid, acc):
+        """Sync single account in daemon thread (not pool)."""
+        try:
+            result = self._sync_account_bg(aid, acc)
+            if result:
+                with self.bg._lock:
+                    self.bg._completed.append((("sync", aid), result, None))
+                try:
+                    import os as _os
+                    _os.write(self.bg._notify_w, b"\x01")
+                except (BlockingIOError, OSError):
+                    pass
+        except Exception as e:
+            logger.error("sync %d failed: %s", aid, e)
+
+    def _sync_all_thread(self):
+        """Sync all accounts in a dedicated daemon thread (not pool)."""
+        try:
+            for acc in self.config.accounts:
+                aid = acc.get("id", 0)
+                if aid not in self.connections:
+                    continue
+                if acc.get("auth_method") == "oauth2":
+                    if not acc.get("oauth2_token_cmd"):
+                        continue
+                elif not acc.get("password"):
+                    continue
+                result = self._sync_account_bg(aid, acc)
+                if result:
+                    # Store result for main thread to pick up
+                    with self.bg._lock:
+                        self.bg._completed.append(
+                            (("sync", aid), result, None))
+                    # Wake main loop
+                    try:
+                        import os as _os
+                        _os.write(self.bg._notify_w, b"\x01")
+                    except (BlockingIOError, OSError):
+                        pass
+        except Exception as e:
+            logger.error("sync_all failed: %s", e)
+        finally:
+            self._sync_running = False
 
     def _sync_account_bg(self, aid, acc):
         """Runs in background thread with its own IMAP connection."""
@@ -296,16 +331,10 @@ class App:
                 for m in unseen_headers
             ], salt=salt, encrypt=enc)
 
-        # Invalidate visible screens
+        # Invalidate visible screens (light — keep UIDs, just refresh page)
         for screen in self._stack:
-            if getattr(screen, "account_id", None) == aid:
-                if hasattr(screen, "invalidate_full"):
-                    screen.invalidate_full()
-                elif hasattr(screen, "invalidate"):
-                    screen.invalidate()
-            if hasattr(screen, "_unseen_counts"):
-                if hasattr(screen, "invalidate"):
-                    screen.invalidate()
+            if hasattr(screen, "invalidate"):
+                screen.invalidate()
 
     def _periodic_sync(self):
         """Start sync for all connected accounts if interval elapsed."""
@@ -314,8 +343,12 @@ class App:
         if now - self._last_sync_time < self._sync_interval:
             return
         self._last_sync_time = now
-        for aid in list(self.connections):
-            self._sync_account(aid)
+        if getattr(self, "_sync_running", False):
+            return
+        self._sync_running = True
+        import threading
+        t = threading.Thread(target=self._sync_all_thread, daemon=True)
+        t.start()
 
     def _periodic_prune(self):
         """Prune cache in background if over size limit."""
@@ -327,18 +360,24 @@ class App:
         max_mb = self.config.cache_max_mb
         if max_mb <= 0:
             return
-        key = ("prune",)
-        if self.bg.is_pending(key):
+        if getattr(self, "_prune_running", False):
             return
-        self.bg.submit(key, self._prune_bg, max_mb)
+        self._prune_running = True
+        import threading as _t
+        _t.Thread(target=self._prune_thread, args=(max_mb,), daemon=True).start()
 
-    def _prune_bg(self, max_mb: int):
-        """Run cache prune in background thread."""
-        from tep.cache import Cache
-        cache = Cache()
-        cache.open()
-        cache.prune(max_mb * 1024 * 1024)
-        cache.close()
+    def _prune_thread(self, max_mb: int):
+        """Run cache prune in dedicated daemon thread."""
+        try:
+            from tep.cache import Cache
+            cache = Cache()
+            cache.open()
+            cache.prune(max_mb * 1024 * 1024)
+            cache.close()
+        except Exception:
+            pass
+        finally:
+            self._prune_running = False
 
     def _deliver_to_screen(self, key, result, error) -> bool:
         """Deliver a background task result to the screen that requested it."""

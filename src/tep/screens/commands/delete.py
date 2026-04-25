@@ -58,14 +58,21 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
 
     writeln(_("Deleted: {count}").format(count=total_deleted) +
             (_(", errors: {count}").format(count=total_errors) if total_errors else ""))
+    if total_deleted > 10:
+        confirm(_("Press any key"))
 
-    # Invalidate linked cache for deleted messages
+    # Invalidate caches for deleted messages
     if total_deleted and ctx.cache:
         by_folder: dict[tuple, list] = {}
         for r in refs:
             by_folder.setdefault((r.account_id, r.folder_raw), []).append(r.uid)
         for (aid, folder), uid_list in by_folder.items():
+            ctx.cache.delete_messages(aid, folder, uid_list)
             ctx.cache.invalidate_linked(aid, folder, uid_list)
+        # Reset folder counts TTL (exact counts refreshed by bg sync)
+        aids = {r.account_id for r in refs}
+        for aid in aids:
+            ctx.cache.invalidate_folder_counts(aid)
 
     # Notify screen to update its state
     screen = ctx.screen

@@ -175,6 +175,24 @@ class Cache:
             for r in cur.fetchall()
         ]
 
+    def invalidate_folder_counts(self, account_id: int,
+                                 folder: str = "",
+                                 unseen_delta: int = 0):
+        """Reset folder counts TTL and optionally adjust unseen count.
+        unseen_delta: negative = marked read, positive = marked unread."""
+        if not self._conn:
+            return
+        if folder and unseen_delta:
+            self._conn.execute(
+                "UPDATE folders SET unseen=MAX(0, unseen + ?), "
+                "counts_updated_at=0 WHERE account_id=? AND raw_name=?",
+                (unseen_delta, account_id, folder))
+        else:
+            self._conn.execute(
+                "UPDATE folders SET counts_updated_at=0 WHERE account_id=?",
+                (account_id,))
+        self._conn.commit()
+
     # --- Folder UIDs ---
 
     def set_folder_uids(self, account_id: int, folder: str, uids: list):

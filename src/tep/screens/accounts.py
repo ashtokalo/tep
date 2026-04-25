@@ -73,9 +73,8 @@ class AccountsScreen(Screen):
         return []
 
     def render(self):
-        if not self._loaded:
-            self._load_unseen()
-            self._loaded = True
+        self._load_unseen()  # always refresh from cache (SQLite, instant)
+        self._loaded = True
         self._items = self._build_items()
         page_items, self.total_pages = paginate(self._items, self.page)
 

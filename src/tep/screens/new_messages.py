@@ -204,6 +204,14 @@ class NewMessagesScreen(Screen):
             return f"/{ai}/{folder}/#{msg.uid}"
         return None
 
+    def resolve_all(self) -> list[str]:
+        from tep.screens._helpers import account_index
+        paths = []
+        for msg, aid, folder, aname in self._messages:
+            ai = account_index(self.config, aid)
+            paths.append(f"/{ai}/{folder}/#{msg.uid}")
+        return paths
+
     def handle_key(self, key: str) -> ScreenResult:
         if key.isdigit():
             idx = int(key)

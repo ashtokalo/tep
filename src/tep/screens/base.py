@@ -86,6 +86,11 @@ class Screen:
         Override in screens that display message lists."""
         return None
 
+    def resolve_all(self) -> list[str]:
+        """Resolve all messages (all pages) to full paths.
+        Override in screens with _all_uids for * wildcard support."""
+        return []
+
     def on_messages_deleted(self, deleted: set):
         """Called after delete command removes messages.
         deleted: set of (account_id, folder_raw, uid) tuples.

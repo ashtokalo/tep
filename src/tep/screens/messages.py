@@ -56,8 +56,17 @@ class MessagesScreen(Screen):
             from tep.screens._helpers import account_index
             ai = account_index(self.config, self.account_id)
             uid = self._page_messages[idx].uid
-            return f"/{ai}/{self.folder_name}/#{uid}"
+            return f"/{ai}/{self.folder_raw}/#{uid}"
         return None
+
+    def resolve_all(self) -> list[str]:
+        from tep.screens._helpers import account_index
+        ai = account_index(self.config, self.account_id)
+        paths = []
+        for uid_b in self._all_uids:
+            uid = uid_b.decode() if isinstance(uid_b, bytes) else str(uid_b)
+            paths.append(f"/{ai}/{self.folder_raw}/#{uid}")
+        return paths
 
     def on_messages_deleted(self, deleted: set):
         self._remove_uids_by_set(deleted)
@@ -69,6 +78,7 @@ class MessagesScreen(Screen):
         for msg in self._page_messages:
             if (self.account_id, self.folder_raw, msg.uid) in refs:
                 setattr(msg, field, value)
+        self.modified = True
         self.invalidate()
 
     def _remove_uids_by_set(self, refs: set):
@@ -192,9 +202,9 @@ class MessagesScreen(Screen):
             if client:
                 from tep.bg_fetch import instance as bg
                 if bg:
-                    # Cancel stale prefetch tasks for other pages
-                    bg.cancel_prefix(("page", self.account_id, self.folder_raw))
                     key = ("page", self.account_id, self.folder_raw, self.page)
+                    if bg.is_pending(key):
+                        return  # already fetching this page
                     self._bg_loading = True
                     if uid_folders:
                         bg.submit_imap(key, self.account_id,
@@ -252,18 +262,16 @@ class MessagesScreen(Screen):
         return all_fetched
 
     def _fetch_page_bg(self, client, missing_uids_b):
-        """Fetch missing headers in background thread."""
+        """Fetch missing headers in background thread.
+        fetch_headers now includes BODYSTRUCTURE (has_attachments + priority).
+        fetch_extra_info only needed for preview text."""
         fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
-        extra = client.fetch_extra_info(
-            self.folder_raw, missing_uids_b,
-            with_preview=self.config.message_list_preview,
-        )
-        for msg in fetched:
-            info = extra.get(msg.uid, {})
-            msg.has_attachments = info.get("has_attachments", False)
-            msg.preview = info.get("preview", "")
-            if info.get("high_priority"):
-                msg.flagged = True
+        if self.config.message_list_preview:
+            extra = client.fetch_extra_info(
+                self.folder_raw, missing_uids_b, with_preview=True)
+            for msg in fetched:
+                info = extra.get(msg.uid, {})
+                msg.preview = info.get("preview", "")
         return fetched
 
     def on_bg_result(self, key, result, error) -> bool:
@@ -326,24 +334,15 @@ class MessagesScreen(Screen):
                     self.cache.add_contacts(addrs)
             # Force page re-load from cache (now complete)
             self._cached_page = -1
-            # Prefetch next page after current finishes
-            if self.config.prefetch and not getattr(self, "_uid_folders", None):
-                self._prefetch_next_page()
             return True
 
         return False
 
     def invalidate(self):
-        """Invalidate page cache (e.g. on flag change). Next render refetches
-        the current page from IMAP, bypassing the per-UID SQLite cache."""
+        """Light invalidate — re-read from cache on next render.
+        Does NOT delete cache entries (sync/IDLE updates cache in-place)."""
         self._cached_page = -1
         self._page_loaded_at = 0
-        # Drop cached rows for the visible page so flags get refreshed
-        if self.cache and self._all_uids:
-            start = self.page * PAGE_SIZE
-            page_uids = [u.decode() if isinstance(u, bytes) else u
-                         for u in self._all_uids[start:start + PAGE_SIZE]]
-            self.cache.delete_messages(self.account_id, self.folder_raw, page_uids)
 
     def invalidate_full(self):
         """Full reset — reload UIDs and headers (e.g. structural change)."""

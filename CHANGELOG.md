@@ -40,10 +40,94 @@ All notable changes to tep are documented in this file.
 - **Terminal safety**: `_reset_terminal()` on exit (only direct terminal runs),
   `_find_free_port()` with 5 retry attempts, `SO_REUSEADDR` on HTTP server.
 
+### Bulk operations with `*` wildcard
+- **`delete *`**, **`move *`**, **`copy *`**, **`mark-read *`** etc. — apply
+  command to ALL messages in the list (all pages, not just current).
+  Works in messages list, search results, new messages.
+- **Chunked execution**: batch IMAP commands with uid sets (`UID STORE
+  uid1,uid2,...`). Chunk size: `max(10, total/100)` — min 10 UIDs per
+  chunk, max 100 chunks. Single IMAP round-trip per chunk.
+- **Progress indicator**: `Перемещение: 47/335 (14%)` updated between chunks.
+- **Cancel support**: press q/Esc/Ctrl+C during operation → "Cancel? (y/n)".
+  Already processed messages are kept.
+- **Confirmation**: always asked for `delete *`. For mark/move/copy — when >10.
+- **"Press any key"** after bulk operations (>10) so result is visible.
+
+### Batch IMAP optimization
+- **`batch_delete`**: finds Trash folder once, then batch `UID COPY uid_set`
+  + `UID STORE uid_set +FLAGS (\Deleted)` + single `EXPUNGE`. Was: per-UID
+  `get_folders` + `select` + `copy` + `store` + `expunge` (5-6 round-trips
+  per message).
+- **`batch_set_seen/flagged`**: batch `UID STORE uid_set +/-FLAGS`. Was:
+  per-UID STORE (N round-trips).
+- **`move_or_copy_same_account`**: batch `UID COPY uid_set` + `UID STORE
+  uid_set`. Was: delegated to per-UID `move_batch`.
+- **Path parsing**: `_parse_one` uses folder name as-is from path (no IMAP
+  `get_folders` resolve). `resolve_folder_path` uses SQLite cache first.
+  Eliminates all IMAP round-trips from main thread during command parsing.
+
 ### IMAP modified UTF-7 decoding
 - `_decode_imap_utf7()` — proper RFC 3501 §5.1.3 decoding for folder names.
   Handles `&` shift character, `,` → `/` base64 alphabet conversion, `&-`
   literal ampersand. Fixes garbled folder names on Gmail/Google Workspace.
+
+### IMAP connection optimization
+- **TCP_NODELAY** on IMAP socket — disables Nagle's algorithm for lower
+  latency on small IMAP commands. ~60% speedup for Gmail OAuth2.
+- **256KB receive buffer** (`SO_RCVBUF`) — faster large FETCH responses.
+- **Noop skip within 30s** — `_check_connection()` skips NOOP if last
+  successful operation was < 30 seconds ago. Was: NOOP before every
+  `select_folder` (5-15s timeout if connection broken).
+- **Noop timeout 5s** instead of 15s — faster broken connection detection.
+- **`fetch_extra_info` skipped without preview** — was: 10 per-UID
+  BODYSTRUCTURE fetches per page even with preview disabled. Now page
+  fetch = 1 batch round-trip (headers only).
+
+### Background task architecture improvements
+- **Sync/prune in daemon threads** — no longer occupy ThreadPoolExecutor
+  workers. 4 account syncs + prune = 5 tasks that were blocking 3 workers.
+  Now: user-facing IMAP tasks (page fetch, message fetch) always have
+  workers available.
+- **Sync all accounts sequentially** in one daemon thread (periodic sync).
+  Initial sync per-account in separate daemon threads (after connect).
+- **submit_imap dedup** — if task with same key already running, skip
+  (don't cancel running task + re-add). Eliminates queue pollution when
+  user navigates rapidly.
+- **Linked search throttle** — don't start new linked search if another
+  for same account is already running/queued. Eliminates cancel/re-add
+  thrashing during ←/→ navigation.
+- **No prefetch cascade** — prefetch next page only from `_load_page`,
+  not from `on_bg_result` completion chain.
+- **Light invalidate** — `invalidate()` resets `_cached_page` without
+  deleting SQLite cache entries. Was: sync → invalidate → delete cache →
+  "loading" on next render. Now: sync → invalidate → re-read from cache
+  (instant).
+- **AccountsScreen always refreshes** unseen counts from cache on render.
+  Was: loaded once, never updated.
+- **Folder counts invalidated** after mark/delete/move — `unseen` adjusted
+  in-place (delta) for immediate display, TTL reset for bg refresh.
+- **Queue debug log** (`~/.cache/tep/queue.log`) — tracks submit, start,
+  end, cancel, skip for all background tasks.
+
+### Bug fixes (0.3.0)
+- **`resolve_index` used display name** (`Входящие`) instead of raw name
+  (`INBOX`) in message paths → IMAP commands silently failed. Fixed in
+  MessagesScreen and ReaderScreen.
+- **Concurrent IMAP from main thread**: `_resolve_folder`, `get_folders`
+  called from main thread during command parsing while bg tasks running →
+  protocol corruption. Eliminated by using SQLite cache and as-is folder names.
+- **Terminal corruption from OAuth2 subprocess**: `_reset_terminal()` in
+  oauth2.py modified parent tep's terminal via inherited stdin fd. Fixed
+  with `TEP_SUBPROCESS` / `TEP_OAUTH_INTERACTIVE` env guards.
+- **OAuth2 accounts skipped by sync**: `_sync_account` checked `password`
+  → OAuth2 accounts (empty password) never synced → stale folder counts.
+- **Infinite page fetch loop**: `_cached_page` guard + empty `_page_messages`
+  → re-submit → bg result → `_cached_page = -1` → repeat. Fixed guard
+  to `_cached_page == page` without checking `_page_messages`.
+- **Cache not updated after bulk ops**: delete/mark/move didn't call
+  `cache.delete_messages` → stale headers after restart.
+- **`mark-read` didn't set `modified`**: parent screen not invalidated
+  on pop → stale counts in FoldersScreen.
 
 ## [0.2.8] - 2026-04-22
 

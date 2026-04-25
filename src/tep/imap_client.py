@@ -302,18 +302,33 @@ class ImapClient:
     def connected(self) -> bool:
         return self._conn is not None
 
+    _last_activity: float = 0  # timestamp of last successful IMAP command
+
     def _check_connection(self):
-        """Check if connection is alive, attempt reconnect if not."""
+        """Check if connection is alive, attempt reconnect if not.
+        Skips noop if recent activity (within 30 seconds)."""
+        import time as _time
         if not self._conn:
             if self._server and self._login:
                 self.reconnect()
             return
+        # Skip noop if we had recent successful activity
+        if _time.time() - self._last_activity < 30:
+            return
         try:
+            self._conn.socket().settimeout(5)  # short timeout for noop
             self._conn.noop()
+            self._last_activity = _time.time()
         except Exception:
             logger.warning("IMAP connection lost, reconnecting to %s", self._server)
             self._conn = None
             self.reconnect()
+        finally:
+            if self._conn:
+                try:
+                    self._conn.socket().settimeout(15)  # restore normal timeout
+                except Exception:
+                    pass
 
     def reconnect(self) -> str | None:
         """Reconnect using stored credentials. Returns error or None."""
@@ -337,6 +352,15 @@ class ImapClient:
             finally:
                 socket.setdefaulttimeout(prev_timeout)
             self._conn.socket().settimeout(timeout)
+            # Disable Nagle's algorithm for lower latency
+            self._conn.socket().setsockopt(
+                socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # Increase read buffer for faster large responses
+            try:
+                self._conn.socket().setsockopt(
+                    socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+            except Exception:
+                pass
             if auth_method == "oauth2" and oauth2_token_cmd:
                 self._xoauth2_login(login, oauth2_token_cmd)
             else:
@@ -521,6 +545,7 @@ class ImapClient:
 
     def select_folder(self, folder_name: str) -> int:
         """Select a folder. Returns message count."""
+        import time as _time
         self._check_connection()
         if not self._conn:
             return 0
@@ -528,6 +553,7 @@ class ImapClient:
             quoted = f'"{folder_name}"' if " " in folder_name else folder_name
             status, data = self._conn.select(quoted)
             if status == "OK" and data and data[0]:
+                self._last_activity = _time.time()
                 return int(data[0])
             return 0
         except Exception as e:
@@ -747,17 +773,23 @@ class ImapClient:
         return self.get_message_uids(folder_name)
 
     def fetch_headers(self, folder_name: str, uids: list[bytes]) -> list[MessageInfo]:
-        """Fetch message headers for given UIDs. Preserves UID order.
-        If with_preview=True, also fetches first 256 bytes of body text."""
+        """Fetch message headers for given UIDs. Preserves UID order."""
         if not uids:
             return []
+        import time as _t
+        t0 = _t.time()
         self.select_folder(folder_name)
+        t1 = _t.time()
         try:
             uid_str = b",".join(uids)
             fetch_parts = ("(UID FLAGS BODY.PEEK[HEADER.FIELDS "
                            "(FROM SUBJECT DATE X-PRIORITY IMPORTANCE PRIORITY)] "
                            "RFC822.SIZE)")
             status, data = self._conn.uid("fetch", uid_str, fetch_parts)
+            t2 = _t.time()
+            if t2 - t0 > 2:
+                from tep.bg_fetch import _queue_log
+                _queue_log(f"[timing] fetch_headers n={len(uids)} select={t1-t0:.1f}s fetch={t2-t1:.1f}s")
             if status != "OK" or not data:
                 return []
 
@@ -794,7 +826,7 @@ class ImapClient:
                         if not flagged and _is_high_priority(msg):
                             flagged = True
 
-                        messages.append(MessageInfo(uid, sender, subject, date, unread, flagged, size))
+                        messages.append(MessageInfo(uid, sender, subject, date, unread, flagged, size=size))
                     except Exception as e:
                         logger.warning("Failed to parse message header: %s", e)
                         # Show broken message so user knows it exists
@@ -820,16 +852,16 @@ class ImapClient:
     def fetch_extra_info(self, folder_name: str, uids: list[bytes],
                          with_preview: bool = False) -> dict[str, dict]:
         """Fetch extra info for UIDs. Returns {uid: {"preview": str, "has_attachments": bool, "high_priority": bool}}.
-        Uses BODYSTRUCTURE + priority headers; if with_preview, also fetches text body."""
+        Uses batch BODYSTRUCTURE + priority headers."""
         if not uids:
             return {}
         self.select_folder(folder_name)
         result = {}
+
         for uid in uids:
             uid_str = uid.decode() if isinstance(uid, bytes) else uid
             info = {"preview": "", "has_attachments": False, "high_priority": False}
             try:
-                # Fetch BODYSTRUCTURE + priority headers in one round-trip
                 fetch_arg = ("(BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
                              "(X-PRIORITY IMPORTANCE PRIORITY)])")
                 status, data = self._conn.uid("fetch", uid, fetch_arg)
@@ -847,7 +879,6 @@ class ImapClient:
 
                     info["has_attachments"] = _has_attachments(bs_raw)
 
-                    # Parse priority headers
                     if headers_raw.strip():
                         try:
                             hmsg = email.message_from_bytes(headers_raw)
@@ -949,9 +980,17 @@ class ImapClient:
 
     def fetch_message(self, folder_name: str, uid: str) -> Message | None:
         """Fetch complete message by UID."""
+        import time as _t
+        t0 = _t.time()
         self.select_folder(folder_name)
+        t1 = _t.time()
         try:
             status, data = self._conn.uid("fetch", uid, "(RFC822)")
+            t2 = _t.time()
+            if t2 - t0 > 2:
+                from tep.bg_fetch import _queue_log
+                sz = len(data[0][1]) if data and isinstance(data[0], tuple) else 0
+                _queue_log(f"[timing] fetch_message uid={uid} select={t1-t0:.1f}s fetch={t2-t1:.1f}s size={sz}")
             if status != "OK" or not data or not data[0]:
                 return None
             if isinstance(data[0], tuple):

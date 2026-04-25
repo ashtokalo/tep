@@ -50,6 +50,7 @@ class CommandContext:
 def resolve_indices(screen, args: str) -> str:
     """Replace numeric indices in args with full message paths.
     E.g., 'delete 0 3' → 'delete /1/INBOX/#12345 /1/INBOX/#12346'.
+    '*' resolves to all messages across all pages.
     If args is empty and screen has resolve_index, substitutes current item (index 0).
     Non-numeric tokens are passed through unchanged."""
     if not hasattr(screen, "resolve_index"):
@@ -61,6 +62,13 @@ def resolve_indices(screen, args: str) -> str:
             path = screen.resolve_index(0)
             return path or ""
         return ""
+    # * = all messages across all pages
+    if "*" in tokens:
+        rest = [t for t in tokens if t != "*"]
+        all_paths = screen.resolve_all()
+        if all_paths:
+            return " ".join(all_paths + rest)
+        return " ".join(rest)
     resolved = []
     for token in tokens:
         if token.lstrip("-").isdigit() and not token.startswith("/"):

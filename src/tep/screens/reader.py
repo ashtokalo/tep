@@ -236,6 +236,10 @@ class ReaderScreen(Screen):
         if bg:
             key = ("linked", self.account_id, self.folder_raw,
                    self.msg_info.uid)
+            # Don't start if another linked search is running/queued
+            if bg.has_pending_prefix(("linked", self.account_id)):
+                self._linked_searching = False
+                return
             bg.submit_imap(key, self.account_id,
                            self._search_linked_bg, msg_ids)
 
@@ -449,7 +453,7 @@ class ReaderScreen(Screen):
         """Reader always resolves to current message (index 0 or any)."""
         from tep.screens._helpers import account_index
         ai = account_index(self.config, self.account_id)
-        return f"/{ai}/{self.folder_name}/#{self.msg_info.uid}"
+        return f"/{ai}/{self.folder_raw}/#{self.msg_info.uid}"
 
     def on_messages_marked(self, refs: set, field: str, value):
         if (self.account_id, self.folder_raw, self.msg_info.uid) in refs:

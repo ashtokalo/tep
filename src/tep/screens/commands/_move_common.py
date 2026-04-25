@@ -42,13 +42,8 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
 
     # Use first message's context for relative path resolution
     first = refs[0]
-    cur_folder_name = ""
-    client = ctx.get_client(first.account_id)
-    if client:
-        for f in client.get_folders():
-            if f.raw_name == first.folder_raw:
-                cur_folder_name = f.name
-                break
+    # cur_folder_name from screen context (no IMAP needed)
+    cur_folder_name = getattr(ctx.screen, "folder_name", "") or first.folder_raw
 
     account_id, folder_raw, folder_name = resolve_folder_path(
         ctx.config, ctx.connections, target_path,
@@ -58,6 +53,14 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
     if account_id is None:
         writeln(red(folder_raw))  # error message
         return ScreenResult.none()
+
+    # Confirm for bulk operations
+    from tep.input import confirm
+    verb = _("Copy") if copy_only else _("Move")
+    if len(refs) > 10:
+        if not confirm(_("{verb} {count} messages to {folder}? (y/n)").format(
+                verb=verb, count=len(refs), folder=folder_name)):
+            return ScreenResult.none()
 
     # Group refs by source account
     by_src_account: dict[int, list] = {}
@@ -97,14 +100,19 @@ def _execute(ctx, refs, target_path: str, copy_only: bool) -> ScreenResult:
     verb = _("Copied") if copy_only else _("Moved")
     writeln(_("{verb} to {folder}: {count}").format(verb=verb, folder=folder_name, count=total_done) +
             (_(", errors: {count}").format(count=total_errors) if total_errors else ""))
+    if total_done > 10:
+        from tep.input import confirm
+        confirm(_("Press any key"))
 
-    # Invalidate linked cache for moved messages
+    # Invalidate caches for moved messages
     if not copy_only and total_done and ctx.cache:
         by_folder: dict[tuple, list] = {}
         for r in refs:
             by_folder.setdefault((r.account_id, r.folder_raw), []).append(r.uid)
         for (aid, folder), uid_list in by_folder.items():
+            ctx.cache.delete_messages(aid, folder, uid_list)
             ctx.cache.invalidate_linked(aid, folder, uid_list)
+            ctx.cache.invalidate_folder_counts(aid)
 
     # Notify screen
     screen = ctx.screen

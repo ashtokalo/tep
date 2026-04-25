@@ -68,6 +68,15 @@ class SearchResultsScreen(Screen):
             return f"/{ai}/{folder_raw}/#{uid}"
         return None
 
+    def resolve_all(self) -> list[str]:
+        from tep.screens._helpers import account_index
+        ai = account_index(self.config, self.account_id)
+        paths = []
+        for i, msg in enumerate(self._results):
+            folder = self._result_folders[i] if i < len(self._result_folders) else ""
+            paths.append(f"/{ai}/{folder}/#{msg.uid}")
+        return paths
+
     def on_messages_deleted(self, deleted: set):
         self._remove_results_by_set(deleted)
 

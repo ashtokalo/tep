@@ -27,9 +27,7 @@ class TestParseMessagePaths(unittest.TestCase):
         connections[2] = client
         return connections
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_single_valid_path(self, mock_resolve):
-        mock_resolve.return_value = "INBOX"
+    def test_single_valid_path(self):
         config = self._make_config()
         conns = self._make_connections()
         refs, remaining = parse_message_paths(config, conns, "/1/INBOX/#123")
@@ -40,9 +38,7 @@ class TestParseMessagePaths(unittest.TestCase):
         self.assertEqual(refs[0].path, "/1/INBOX/#123")
         self.assertEqual(remaining, "")
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_multiple_paths(self, mock_resolve):
-        mock_resolve.return_value = "INBOX"
+    def test_multiple_paths(self):
         config = self._make_config()
         conns = self._make_connections()
         refs, remaining = parse_message_paths(
@@ -53,9 +49,7 @@ class TestParseMessagePaths(unittest.TestCase):
         self.assertEqual(refs[2].uid, "300")
         self.assertEqual(remaining, "")
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_path_with_remaining_text(self, mock_resolve):
-        mock_resolve.return_value = "INBOX"
+    def test_path_with_remaining_text(self):
         config = self._make_config()
         conns = self._make_connections()
         refs, remaining = parse_message_paths(
@@ -83,11 +77,9 @@ class TestParseMessagePaths(unittest.TestCase):
         self.assertEqual(refs, [])
         self.assertEqual(remaining, "hello world")
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_bad_account_index(self, mock_resolve):
+    def test_bad_account_index(self):
         """Account index out of range should not produce a ref,
         and the failed token should appear in remaining."""
-        mock_resolve.return_value = "INBOX"
         config = self._make_config()
         conns = self._make_connections()
         refs, remaining = parse_message_paths(
@@ -95,9 +87,7 @@ class TestParseMessagePaths(unittest.TestCase):
         self.assertEqual(refs, [])
         self.assertEqual(remaining, "/99/INBOX/#123")
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_mixed_paths_and_text(self, mock_resolve):
-        mock_resolve.return_value = "Sent"
+    def test_mixed_paths_and_text(self):
         config = self._make_config()
         conns = self._make_connections()
         refs, remaining = parse_message_paths(
@@ -118,10 +108,8 @@ class TestParseOne(unittest.TestCase):
         ]
         return config
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_three_segments(self, mock_resolve):
+    def test_three_segments(self):
         """Standard /1/INBOX/#123 path."""
-        mock_resolve.return_value = "INBOX"
         config = self._make_config()
         ref = _parse_one(config, {1: MagicMock()}, "/1/INBOX/#123")
         self.assertIsNotNone(ref)
@@ -168,21 +156,19 @@ class TestParseOne(unittest.TestCase):
         ref = _parse_one(config, {}, "/")
         self.assertIsNone(ref)
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_resolve_folder_returns_none(self, mock_resolve):
-        """If folder resolution fails, return None."""
-        mock_resolve.return_value = None
+    def test_folder_used_as_is(self):
+        """Folder name from path used directly without IMAP resolve."""
         config = self._make_config()
-        ref = _parse_one(config, {1: MagicMock()}, "/1/BadFolder/#123")
-        self.assertIsNone(ref)
+        ref = _parse_one(config, {1: MagicMock()}, "/1/SomeFolder/#123")
+        self.assertIsNotNone(ref)
+        self.assertEqual(ref.folder_raw, "SomeFolder")
+        self.assertEqual(ref.uid, "123")
 
-    @patch("tep.screens.commands._path._resolve_folder")
-    def test_cyrillic_folder(self, mock_resolve):
-        mock_resolve.return_value = "&BBIEEMAQ0BDQFg-"
+    def test_cyrillic_folder(self):
         config = self._make_config()
         ref = _parse_one(config, {1: MagicMock()}, "/1/Входящие/#42")
         self.assertIsNotNone(ref)
-        self.assertEqual(ref.folder_raw, "&BBIEEMAQ0BDQFg-")
+        self.assertEqual(ref.folder_raw, "Входящие")
         self.assertEqual(ref.uid, "42")
 
 

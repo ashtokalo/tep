@@ -19,6 +19,13 @@ def mark_messages(ctx, args, *, field, value, verb, action, **action_kwargs):
     if not refs:
         return None
 
+    # Confirm for bulk operations (more than one page)
+    from tep.input import confirm
+    if len(refs) > 10:
+        if not confirm(_("{verb} {count} messages? (y/n)").format(
+                verb=verb, count=len(refs))):
+            return ScreenResult.none()
+
     import tep.screens.actions as actions
     action_fn = getattr(actions, action)
 
@@ -36,6 +43,23 @@ def mark_messages(ctx, args, *, field, value, verb, action, **action_kwargs):
         total += action_fn(client, items, **action_kwargs)
 
     writeln(_("Marked as {verb}: {count}").format(verb=verb, count=total))
+    if total > 10:
+        from tep.input import confirm
+        confirm(_("Press any key"))
+
+    # Invalidate message cache so flags refresh
+    if total and ctx.cache:
+        by_folder: dict[tuple, list] = {}
+        for r in refs:
+            by_folder.setdefault((r.account_id, r.folder_raw), []).append(r.uid)
+        for (aid, folder), uid_list in by_folder.items():
+            ctx.cache.delete_messages(aid, folder, uid_list)
+            # Adjust unseen count: mark-read = -N, mark-unread = +N
+            if field == "unread":
+                delta = len(uid_list) if value else -len(uid_list)
+                ctx.cache.invalidate_folder_counts(aid, folder, delta)
+            else:
+                ctx.cache.invalidate_folder_counts(aid)
 
     if hasattr(ctx.screen, "on_messages_marked"):
         uid_set = {(r.account_id, r.folder_raw, r.uid) for r in refs}
