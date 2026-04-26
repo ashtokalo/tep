@@ -773,7 +773,7 @@ class App:
             return
 
         imap = self.connections.get(account_id)
-        err = send_from_result(acc, imap, result)
+        err = send_from_result(acc, imap, result, config=self.config)
         handle_send_result(err)
 
     def _handle_cd(self, path: str):

@@ -79,10 +79,18 @@ def _quick_send(ctx, acc, client, r, quick_text, parsed,
 
     to_addrs = [a.strip() for a in r["to"].split(",") if a.strip()]
     cc_addrs = [a.strip() for a in r["cc"].split(",") if a.strip()]
+    html_body = ""
+    if ctx.config.html_compose in ("always", "reply"):
+        from tep.services.html_compose import build_html_body
+        html_body = build_html_body(
+            ctx.config, body, acc.get("signature", ""),
+            parsed.html_body or "",
+            html_signature=acc.get("html_signature", ""))
     err = send_message(acc, client, to_addrs, cc_addrs, r["subject"], body,
                        gpg_sign=gpg_sign, gpg_attach_key=gpg_attach,
                        in_reply_to=r.get("in_reply_to", ""),
-                       references=r.get("references", ""))
+                       references=r.get("references", ""),
+                       html_body=html_body)
     return handle_send_result(err)
 
 
@@ -101,6 +109,7 @@ def _interactive_compose(ctx, acc, client, r, gpg_key, gpg_sign,
         gpg_attach_key_default=gpg_attach,
         in_reply_to=r.get("in_reply_to", ""),
         references=r.get("references", ""),
+        original_html=r.get("html_body", ""),
     )
     if not result:
         return ScreenResult.none()
@@ -112,5 +121,5 @@ def _interactive_compose(ctx, acc, client, r, gpg_key, gpg_sign,
         return ScreenResult.none()
 
     imap = ctx.get_client(acc.get("id", 0))
-    err = send_from_result(acc, imap, result)
+    err = send_from_result(acc, imap, result, config=ctx.config)
     return handle_send_result(err)

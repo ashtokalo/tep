@@ -28,11 +28,13 @@ class AccountEditScreen(Screen):
         from_name = a.get("from_name", "") or dim(_("(not set)"))
         email = a.get("email", "") or dim(_("(uses login)"))
         sig_status = green(_("yes")) if a.get("signature") else dim(_("no"))
+        html_sig_status = green(_("yes")) if a.get("html_signature") else dim(_("no"))
         rows = [
             _("Name: {value}").format(value=a.get('name', '?')),
             _("Sender name: {value}").format(value=from_name),
             _("Email: {value}").format(value=email),
             _("Signature: {value}").format(value=sig_status),
+            _("HTML signature: {value}").format(value=html_sig_status),
             _("Security"),
             _("IMAP settings"),
             _("SMTP settings"),
@@ -51,21 +53,23 @@ class AccountEditScreen(Screen):
         if key == "3":
             return self._edit_signature()
         if key == "4":
+            return self._edit_html_signature()
+        if key == "5":
             from tep.screens.settings.security import SecuritySettingsScreen
             return ScreenResult.push(SecuritySettingsScreen(
                 self.config, self.connections, self.account_id,
             ))
-        if key == "5":
+        if key == "6":
             from tep.screens.settings.protocol import ImapSettingsScreen
             return ScreenResult.push(ImapSettingsScreen(
                 self.config, self.connections, self.account_id,
             ))
-        if key == "6":
+        if key == "7":
             from tep.screens.settings.protocol import SmtpSettingsScreen
             return ScreenResult.push(SmtpSettingsScreen(
                 self.config, self.connections, self.account_id,
             ))
-        if key == "7":
+        if key == "8":
             return self._delete_account()
         return ScreenResult.none()
 
@@ -131,6 +135,31 @@ class AccountEditScreen(Screen):
             self._acc["signature"] = new_sig
         else:
             self._acc.pop("signature", None)
+        self.config.save()
+        writeln(_("Saved."))
+        return ScreenResult.none()
+
+    def _edit_html_signature(self) -> ScreenResult:
+        import os
+        import tempfile
+        current = self._acc.get("html_signature", "")
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False,
+                                         encoding="utf-8") as f:
+            f.write(current)
+            tmp = f.name
+        editor = self.config.get_editor()
+        os.system(f"{editor} {tmp}")
+        try:
+            with open(tmp, "r", encoding="utf-8") as f:
+                new_sig = f.read()
+            os.unlink(tmp)
+        except Exception:
+            return ScreenResult.none()
+        new_sig = new_sig.rstrip()
+        if new_sig:
+            self._acc["html_signature"] = new_sig
+        else:
+            self._acc.pop("html_signature", None)
         self.config.save()
         writeln(_("Saved."))
         return ScreenResult.none()

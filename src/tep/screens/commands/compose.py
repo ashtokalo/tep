@@ -53,7 +53,7 @@ def _compose_blank(ctx, acc) -> ScreenResult:
         writeln(_("Saved to drafts.") if not err else red(err))
         return ScreenResult.none()
 
-    err = send_from_result(acc, imap, result)
+    err = send_from_result(acc, imap, result, config=ctx.config)
     return handle_send_result(err)
 
 
@@ -88,6 +88,7 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
     gpg_sign = msg.get("X-Tep-GPG-Sign", "").lower() == "yes"
     gpg_encrypt = msg.get("X-Tep-GPG-Encrypt", "").lower() == "yes"
     gpg_attach_draft = msg.get("X-Tep-GPG-Attach-Key", "").lower() == "yes"
+    html_compose_draft = msg.get("X-Tep-HTML-Compose", "").lower() == "yes"
 
     from tep.screens._helpers import gpg_defaults
     gpg_key, gpg_sign_acc, gpg_attach_acc = gpg_defaults(acc)
@@ -108,6 +109,7 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
         gpg_sign_default=gpg_sign_default,
         gpg_encrypt_default=gpg_encrypt,
         gpg_attach_key_default=gpg_attach_draft or gpg_attach_acc,
+        html_compose_default=html_compose_draft,
     )
     if not result:
         return ScreenResult.none()
@@ -125,7 +127,7 @@ def _compose_from_draft(ctx, ref) -> ScreenResult:
         return ScreenResult.none()
 
     from tep.screens._helpers import send_from_result, handle_send_result
-    err = send_from_result(acc, imap, result)
+    err = send_from_result(acc, imap, result, config=ctx.config)
 
     def _on_sent():
         client.delete_message(ref.folder_raw, ref.uid)

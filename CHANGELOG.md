@@ -2,6 +2,54 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.3.1] - 2026-04-26
+
+### HTML compose (Markdown → HTML)
+- **HTML version toggle** in compose preview menu — creates `multipart/alternative`
+  (text/plain + text/html) email. Toggle default controlled by settings.
+- **Markdown → HTML conversion** via `markdown` library with `extra` extension.
+  Code blocks, lists, bold/italic, headings, blockquotes all converted.
+- **URL auto-linking**: bare URLs in text (e.g., `https://example.com`) automatically
+  become clickable `<a href>` links in the HTML version. Existing markdown links
+  preserved (no double-linking).
+- **Reply to HTML email**: original HTML `<body>` content preserved as-is in a
+  styled `<div>` with 4px gray left border. New reply text converted from
+  Markdown and prepended before the quoted block.
+- **Reply to plain-text email**: quoted section (`> ` prefixed lines) rendered
+  as pre-formatted text in a styled `<div>` (not converted through Markdown).
+  Only the user's new reply text is Markdown-converted.
+- **New message**: full HTML document with `<!DOCTYPE html>`, `<html>`,
+  `<head>`, `<meta charset>`, `<body>`.
+- **HTML template system**: customizable template with placeholders
+  `{{ content }}`, `{{ signature }}`, `{{ quoted_email }}`.
+  - Built-in default template in `src/tep/data/html_template.html`
+  - User template at `~/.config/tep/html_template.html`
+  - Editable via Settings → Editing → HTML template (opens $EDITOR)
+  - Auto-reset: if edited template equals default, file removed
+- **HTML signature** (`html_signature` per-account field): when set, treated
+  as Markdown and fully converted (bold, links, etc.). When not set, plain
+  `signature` converted line-by-line with `<br>` (URLs auto-linked, no
+  Markdown processing). Editable via account settings (.md suffix in editor).
+- **Compose setting**: Settings → Editing → "Create HTML version" with
+  three modes: always / only in reply / only manually (default).
+- **Draft support**: `X-Tep-HTML-Compose` header preserves toggle state.
+- **`_preview_loop` fix**: `in_reply_to`, `references`, `original_html` passed
+  as explicit parameters (were undefined — NameError on reply).
+
+### Debian package
+- **`python3-html2text`** moved from Suggests to Depends (runtime requirement).
+- **`python3-markdown`** added to Depends (new dependency for HTML compose).
+- **`qrencode`** added to Suggests (for OAuth2 QR codes).
+- **Description** updated with OAuth2, GPG, HTML compose, auto-discovery.
+- **Version** synced to 0.3.1.
+
+### Tests
+- 37 new tests (total: 320): `test_html_compose.py` — unit tests for
+  `markdown_to_html`, `_autolink_urls`, `split_body`, `_extract_html_body`,
+  `_plain_signature_to_html`, `_plain_text_to_quote_html`. Three scenario
+  tests with fixture files: reply to plain text, reply to HTML, new message.
+  HTML signature vs plain signature fallback tests.
+
 ## [0.3.0] - 2026-04-24
 
 ### OAuth2 authentication

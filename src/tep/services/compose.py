@@ -144,6 +144,8 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
                         gpg_attach_key_default: bool = False,
                         in_reply_to: str = "",
                         references: str = "",
+                        original_html: str = "",
+                        html_compose_default: bool | None = None,
                         ) -> dict | None:
     """Full interactive compose flow.
 
@@ -186,13 +188,27 @@ def compose_interactive(config: Config, to: str = "", cc: str = "",
         if body_text is None:
             return None
 
+    # Determine HTML compose toggle default
+    if html_compose_default is not None:
+        html_compose = html_compose_default
+    elif config.html_compose == "always":
+        html_compose = True
+    elif config.html_compose == "reply":
+        html_compose = bool(in_reply_to)
+    else:
+        html_compose = False
+
     # Step 3: preview + menu
     return _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject,
                          body_text, attachments, priority, read_receipt,
                          is_draft=is_draft,
                          gpg_key=gpg_key, gpg_sign=gpg_sign_default,
                          gpg_encrypt=gpg_encrypt_default,
-                         gpg_attach_key=gpg_attach_key_default)
+                         gpg_attach_key=gpg_attach_key_default,
+                         html_compose=html_compose,
+                         in_reply_to=in_reply_to,
+                         references=references,
+                         original_html=original_html)
 
 
 def _split_addrs(text: str) -> list[str]:
@@ -255,7 +271,11 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                   is_draft: bool = False,
                   gpg_key: str = "", gpg_sign: bool = False,
                   gpg_encrypt: bool = False,
-                  gpg_attach_key: bool = False) -> dict | None:
+                  gpg_attach_key: bool = False,
+                  html_compose: bool = False,
+                  in_reply_to: str = "",
+                  references: str = "",
+                  original_html: str = "") -> dict | None:
     """Show message preview with action menu."""
     from tep.input import read_key
     from tep.display import writeln, render_list_items, render_hint
@@ -305,6 +325,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             rm_att_idx = -1
         items.append(_("Important: {val}").format(val=_yes if priority else _no)); prio_idx = idx; idx += 1
         items.append(_("Read receipt: {val}").format(val=_yes if read_receipt else _no)); rcpt_idx = idx; idx += 1
+        items.append(_("HTML version: {val}").format(val=_yes if html_compose else _no)); html_idx = idx; idx += 1
         sign_idx = encrypt_idx = attach_key_idx = -1
         if gpg_key:
             items.append(_("Sign GPG: {val}").format(val=_yes if gpg_sign else _no))
@@ -347,6 +368,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                 "priority": priority, "read_receipt": read_receipt,
                 "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
                 "in_reply_to": in_reply_to, "references": references,
+                "html_compose": html_compose, "original_html": original_html,
                 "draft": False,
             }
 
@@ -404,6 +426,10 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             read_receipt = not read_receipt
             continue
 
+        if choice == html_idx:
+            html_compose = not html_compose
+            continue
+
         if choice == sign_idx and sign_idx >= 0:
             gpg_sign = not gpg_sign
             continue
@@ -424,6 +450,7 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
                 "priority": priority, "read_receipt": read_receipt,
                 "gpg_sign": gpg_sign, "gpg_encrypt": gpg_encrypt, "gpg_attach_key": gpg_attach_key,
                 "in_reply_to": in_reply_to, "references": references,
+                "html_compose": html_compose,
                 "draft": True,
             }
 
@@ -504,6 +531,8 @@ def save_draft(config_account: dict, imap_client, result: dict) -> str | None:
         msg["X-Tep-GPG-Encrypt"] = "yes"
     if result.get("gpg_attach_key"):
         msg["X-Tep-GPG-Attach-Key"] = "yes"
+    if result.get("html_compose"):
+        msg["X-Tep-HTML-Compose"] = "yes"
     msg.attach(MIMEText(result.get("body", ""), "plain", "utf-8"))
 
     if result.get("attachments"):
@@ -537,7 +566,8 @@ def send_message(config_account: dict, imap_client,
                  gpg_encrypt: bool = False,
                  gpg_attach_key: bool = False,
                  in_reply_to: str = "",
-                 references: str = "") -> str | None:
+                 references: str = "",
+                 html_body: str = "") -> str | None:
     """Send email and save to Sent folder. Returns error or None."""
     # Collect recipient contacts and bump use counts
     try:
@@ -560,7 +590,8 @@ def send_message(config_account: dict, imap_client,
                               gpg_sign=gpg_sign, gpg_encrypt=gpg_encrypt,
                               gpg_attach_key=gpg_attach_key,
                               in_reply_to=in_reply_to,
-                              references=references)
+                              references=references,
+                              html_body=html_body)
 
 
 def build_reply(parsed_message, raw_msg=None, reply_all: bool = False) -> dict:
@@ -589,7 +620,8 @@ def build_reply(parsed_message, raw_msg=None, reply_all: bool = False) -> dict:
         references = f"{orig_refs} {orig_id}".strip() if orig_refs else orig_id
 
     return {"to": to, "cc": cc, "subject": subject, "body": body,
-            "in_reply_to": in_reply_to, "references": references}
+            "in_reply_to": in_reply_to, "references": references,
+            "html_body": p.html_body or ""}
 
 
 def build_forward(parsed_message, raw_msg=None) -> dict:

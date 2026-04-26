@@ -296,9 +296,17 @@ def handle_send_result(err: str | None, success_msg: str = "",
 
 # --- Send message from compose result ---
 
-def send_from_result(acc: dict, imap_client, result: dict) -> str | None:
+def send_from_result(acc: dict, imap_client, result: dict,
+                     config=None) -> str | None:
     """Call send_message with all fields from compose result dict."""
     from tep.services.compose import send_message
+    html_body = ""
+    if result.get("html_compose") and config:
+        from tep.services.html_compose import build_html_body
+        html_body = build_html_body(
+            config, result["body"], acc.get("signature", ""),
+            result.get("original_html", ""),
+            html_signature=acc.get("html_signature", ""))
     return send_message(
         acc, imap_client,
         result["to"], result["cc"],
@@ -311,6 +319,7 @@ def send_from_result(acc: dict, imap_client, result: dict) -> str | None:
         result.get("gpg_attach_key", False),
         result.get("in_reply_to", ""),
         result.get("references", ""),
+        html_body=html_body,
     )
 
 

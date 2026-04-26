@@ -1,17 +1,18 @@
 Package: tep
-Version: 0.2.5
+Version: 0.3.1
 Section: mail
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.10), python3-cryptography
+Depends: python3 (>= 3.10), python3-cryptography, python3-html2text, python3-markdown
 Recommends: lynx | w3m | links, poppler-utils, python3-pil
-Suggests: chafa, jp2a, python3-html2text
+Suggests: chafa, jp2a, qrencode
 Maintainer: Alexey Shtokalo <alexey@shtokalo.net>
 Homepage: https://github.com/ashtokalo/mail
 Description: TUI email client with dialog-based interface
  A terminal email client for IMAP/SMTP with a dialog-based interface.
  No curses, no fullscreen — just numbered menus with instant key response.
  .
- Features: IMAP IDLE, auto-reconnect, SQLite cache, keyboard layout
- translation (Russian/Ukrainian), bulk operations, search with regex,
- message preview, attachment viewing (HTML, PDF, images as ASCII art).
+ Features: OAuth2 (7 providers), IMAP IDLE, GPG sign/encrypt,
+ auto-discovery, SQLite cache, HTML compose (Markdown),
+ bulk operations, server-side search, contacts, i18n (en/ru),
+ attachment viewing (HTML, PDF, images as ASCII art).

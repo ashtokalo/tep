@@ -27,8 +27,8 @@ class SettingsScreen(Screen):
             _("Contacts"),
             _("Data storage"),
             _("View"),
+            _("Editing"),
             _("Downloads folder: {path}").format(path=self.config.downloads_dir),
-            _("External editor: {editor}").format(editor=self.config.get_editor()),
             _("Language: {lang}").format(lang=lang),
         ]
         render_list_items(rows)
@@ -50,9 +50,10 @@ class SettingsScreen(Screen):
             from tep.screens.settings.view import ViewSettingsScreen
             return ScreenResult.push(ViewSettingsScreen(self.config))
         if key == "4":
-            return self._edit_downloads()
+            from tep.screens.settings.editing import EditingSettingsScreen
+            return ScreenResult.push(EditingSettingsScreen(self.config))
         if key == "5":
-            return self._edit_editor()
+            return self._edit_downloads()
         if key == "6":
             return self._select_language()
         return ScreenResult.none()
@@ -61,14 +62,6 @@ class SettingsScreen(Screen):
         path = read_input_cooked(_("Downloads folder [{path}]: ").format(path=self.config.downloads_dir))
         if path:
             self.config.downloads_dir = path
-            self.config.save()
-            writeln(_("Saved."))
-        return ScreenResult.none()
-
-    def _edit_editor(self) -> ScreenResult:
-        editor = read_input_cooked(_("Editor [{editor}]: ").format(editor=self.config.get_editor()))
-        if editor:
-            self.config.editor = editor
             self.config.save()
             writeln(_("Saved."))
         return ScreenResult.none()

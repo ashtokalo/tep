@@ -35,6 +35,7 @@ class SmtpClient:
         references: str = "",
         auth_method: str = "password",
         oauth2_token_cmd: str = "",
+        html_body: str = "",
     ) -> tuple[str | None, bytes]:
         """Send an email with optional attachments, BCC, priority, read receipt,
         GPG signing/encryption. Returns (error_or_None, message_bytes)."""
@@ -45,7 +46,13 @@ class SmtpClient:
             from email.utils import formatdate, make_msgid, parseaddr
 
             # 1. Build content (body + attachments)
-            body_part = MIMEText(body, "plain", "utf-8")
+            body_plain = MIMEText(body, "plain", "utf-8")
+            if html_body:
+                body_part = MIMEMultipart("alternative")
+                body_part.attach(body_plain)
+                body_part.attach(MIMEText(html_body, "html", "utf-8"))
+            else:
+                body_part = body_plain
             if attachments:
                 content = MIMEMultipart("mixed")
                 content.attach(body_part)
@@ -237,7 +244,8 @@ class SmtpClient:
                       gpg_encrypt: bool = False,
                       gpg_attach_key: bool = False,
                       in_reply_to: str = "",
-                      references: str = "") -> str | None:
+                      references: str = "",
+                      html_body: str = "") -> str | None:
         """Send email and save copy to Sent folder. Returns error or None.
         SMTP credentials are taken from optional smtp_login/smtp_password,
         falling back to the main login/password (see config.get_smtp_credentials).
@@ -259,6 +267,7 @@ class SmtpClient:
             in_reply_to=in_reply_to, references=references,
             auth_method=config_account.get("auth_method", "password"),
             oauth2_token_cmd=config_account.get("oauth2_token_cmd", ""),
+            html_body=html_body,
         )
         if err:
             return err
