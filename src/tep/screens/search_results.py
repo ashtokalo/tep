@@ -47,6 +47,8 @@ class SearchResultsScreen(Screen):
         self._loaded = False
         self._account_name = ""
 
+        self._error = ""
+
         acc = config.get_account(account_id)
         if acc:
             self._account_name = acc.get("name", acc.get("login", "?"))
@@ -149,10 +151,14 @@ class SearchResultsScreen(Screen):
 
                 found = len(self._results)
                 render_status(_('Searching {folder}... (found: {count}, Esc/q to cancel)').format(folder=folder_name, count=found))
-                if self.imap_only:
-                    uids = client.search_text(folder_raw, self.query)
-                else:
-                    uids = client.search_messages(folder_raw, self.query)
+                try:
+                    if self.imap_only:
+                        uids = client.search_text(folder_raw, self.query)
+                    else:
+                        uids = client.search_messages(folder_raw, self.query)
+                except Exception as e:
+                    self._error = str(e)
+                    break
                 if not uids:
                     continue
 
@@ -197,8 +203,12 @@ class SearchResultsScreen(Screen):
                 render_status(_('Searching {folder}... (Esc/q to cancel)').format(folder=folder_raw))
                 constraint = [m.uid.encode() if isinstance(m.uid, str) else m.uid
                               for m in msgs]
-                matched_uids = client.search_text(folder_raw, self.query,
-                                                  constraint_uids=constraint)
+                try:
+                    matched_uids = client.search_text(folder_raw, self.query,
+                                                      constraint_uids=constraint)
+                except Exception as e:
+                    self._error = str(e)
+                    break
                 # Preserve MessageInfo objects we already have (no re-fetch)
                 matched_set = {u.decode() if isinstance(u, bytes) else u
                                for u in matched_uids}
@@ -239,7 +249,9 @@ class SearchResultsScreen(Screen):
             status += yellow(' ' + _('(search cancelled)'))
 
         if not rows:
-            if getattr(self, '_cancelled', False):
+            if self._error:
+                writeln(red(_('Search error: {e}').format(e=self._error)))
+            elif getattr(self, '_cancelled', False):
                 writeln(yellow(_('Search cancelled. Found: {count}').format(count=len(self._results))))
             else:
                 writeln(_('Nothing found for "{query}"').format(query=self.query))

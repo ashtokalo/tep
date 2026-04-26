@@ -733,11 +733,15 @@ class ImapClient:
                 args.extend(["CHARSET", "UTF-8"])
             if uid_set:
                 args.extend(["UID", uid_set])
-            args.append("TEXT")
             if is_ascii:
-                args.append(query)
+                # Split multi-word query into AND criteria:
+                # "check spp" → TEXT "check" TEXT "spp"
+                words = query.split()
+                for word in words:
+                    args.extend(["TEXT", f'"{word}"'])
                 status, data = self._conn.uid("search", None, *args)
             else:
+                args.append("TEXT")
                 self._conn.literal = query.encode("utf-8")
                 status, data = self._conn.uid("search", *args)
             if status == "OK" and data and data[0]:
@@ -746,6 +750,7 @@ class ImapClient:
                 return uids
         except Exception as e:
             logger.error("IMAP search_text failed for %r: %s", query, e)
+            raise
         return []
 
     def search_messages(self, folder_name: str, query: str) -> list[bytes]:
@@ -760,7 +765,11 @@ class ImapClient:
 
         if is_ascii:
             try:
-                status, data = self._conn.uid("search", None, "TEXT", query)
+                words = query.split()
+                text_args = []
+                for word in words:
+                    text_args.extend(["TEXT", f'"{word}"'])
+                status, data = self._conn.uid("search", None, *text_args)
                 if status == "OK" and data and data[0]:
                     uids = data[0].split()
                     uids.reverse()
