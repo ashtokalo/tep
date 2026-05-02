@@ -22,6 +22,7 @@ from tep.input import (
     KEY_HOME,
     KEY_LEFT,
     KEY_RIGHT,
+    KEY_SHIFT_TAB,
     KEY_UP,
     KEY_DOWN,
     KEY_SPACE,
@@ -49,10 +50,13 @@ class LineEditor:
     def read(self, prompt: str = "", prefill: str = "",
              history: InputHistory | None = None,
              hidden: bool = False,
-             completer: "callable | None" = None) -> str | None:
+             completer: "callable | None" = None,
+             multival: bool = True) -> str | None:
         """Read a line with full editing support.
 
         completer: optional callback(text) -> list[str] for Tab completion.
+        multival: if True, split on comma (for email fields); if False, use
+                  full text as query (for file paths).
         Returns the entered string on Enter, or None on Esc/Ctrl+C.
         """
         buf = list(prefill)
@@ -67,6 +71,13 @@ class LineEditor:
 
         while True:
             key = read_key()
+
+            # Reset completion state on any key except Tab/Escape
+            # (Escape has its own restore logic below)
+            if key != "\t" and key != KEY_SHIFT_TAB and key != KEY_ESCAPE:
+                _comp_items = []
+                _comp_idx = -1
+                _comp_saved = ""
 
             if key == KEY_ENTER:
                 sys.stdout.write("\r\n")
@@ -181,43 +192,39 @@ class LineEditor:
                 continue
 
             # Tab / Shift+Tab completion
-            from tep.input import KEY_SHIFT_TAB
             if (key == "\t" or key == KEY_SHIFT_TAB) and completer and not hidden:
                 text = "".join(buf)
-                # Get the last token (after last comma for email fields)
-                last_comma = text.rfind(",")
-                if last_comma >= 0:
-                    prefix = text[:last_comma + 1] + " "
-                    query = text[last_comma + 1:].strip()
+                if multival:
+                    # Get the last token (after last comma for email fields)
+                    last_comma = text.rfind(",")
+                    if last_comma >= 0:
+                        prefix = text[:last_comma + 1] + " "
+                        query = text[last_comma + 1:].strip()
+                    else:
+                        prefix = ""
+                        query = text.strip()
                 else:
                     prefix = ""
-                    query = text.strip()
-                if query:
-                    if _comp_idx >= 0 and _comp_items:
-                        # Cycle through completions
-                        if key == KEY_SHIFT_TAB:
-                            _comp_idx = (_comp_idx - 1) % len(_comp_items)
-                        else:
-                            _comp_idx = (_comp_idx + 1) % len(_comp_items)
+                    query = text
+                if _comp_idx >= 0 and _comp_items:
+                    # Cycle through completions
+                    if key == KEY_SHIFT_TAB:
+                        _comp_idx = (_comp_idx - 1) % len(_comp_items)
                     else:
-                        _comp_saved = "".join(buf)
-                        _comp_items = completer(query)
-                        if key == KEY_SHIFT_TAB:
-                            _comp_idx = len(_comp_items) - 1 if _comp_items else -1
-                        else:
-                            _comp_idx = 0 if _comp_items else -1
-                    if _comp_idx >= 0 and _comp_items:
-                        new_text = prefix + _comp_items[_comp_idx]
-                        buf = list(new_text)
-                        cursor = len(buf)
-                        self._draw(prompt, buf, cursor, hidden)
+                        _comp_idx = (_comp_idx + 1) % len(_comp_items)
+                else:
+                    _comp_saved = "".join(buf)
+                    _comp_items = completer(query)
+                    if key == KEY_SHIFT_TAB:
+                        _comp_idx = len(_comp_items) - 1 if _comp_items else -1
+                    else:
+                        _comp_idx = 0 if _comp_items else -1
+                if _comp_idx >= 0 and _comp_items:
+                    new_text = prefix + _comp_items[_comp_idx]
+                    buf = list(new_text)
+                    cursor = len(buf)
+                    self._draw(prompt, buf, cursor, hidden)
                 continue
-
-            # Any other key resets completion state
-            if key != "\t" and key != KEY_SHIFT_TAB:
-                _comp_items = []
-                _comp_idx = -1
-                _comp_saved = ""
 
             # Character input
             if key == KEY_SPACE:

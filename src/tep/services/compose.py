@@ -40,6 +40,8 @@ def _validate_email_list(text: str) -> tuple[bool, list[str]]:
 
 def _contact_completer(query: str) -> list[str]:
     """Tab-completion callback for email fields using contacts cache."""
+    if not query:
+        return []
     try:
         from tep.cache import Cache
         cache = Cache()
@@ -55,6 +57,66 @@ def _contact_completer(query: str) -> list[str]:
         return completions
     except Exception:
         return []
+
+
+def _path_completer(query: str) -> list[str]:
+    """Tab-completion callback for file path input."""
+    if not query:
+        return ["~/"]
+
+    expanded = os.path.expanduser(query)
+
+    if os.path.isdir(expanded) and expanded.endswith("/"):
+        parent = expanded
+        name_prefix = ""
+    else:
+        parent = os.path.dirname(expanded) or "."
+        name_prefix = os.path.basename(expanded)
+
+    if not os.path.isdir(parent):
+        return []
+
+    try:
+        entries = os.listdir(parent)
+    except (PermissionError, OSError):
+        return []
+
+    # Skip hidden files unless prefix starts with dot
+    if not name_prefix.startswith("."):
+        entries = [e for e in entries if not e.startswith(".")]
+
+    # Case-insensitive prefix filter
+    if name_prefix:
+        lp = name_prefix.lower()
+        entries = [e for e in entries if e.lower().startswith(lp)]
+
+    if not entries:
+        return []
+
+    # Directories first, then alphabetically
+    entries.sort(key=lambda e: (not os.path.isdir(os.path.join(parent, e)),
+                                e.lower()))
+
+    home = os.path.expanduser("~")
+    results = []
+    for entry in entries:
+        full = os.path.join(parent, entry)
+        if query.startswith("~"):
+            if full == home:
+                display = "~"
+            elif full.startswith(home + "/"):
+                display = "~" + full[len(home):]
+            else:
+                display = full
+        else:
+            display = full
+        if display.startswith("./"):
+            display = display[2:]
+        if os.path.isdir(full):
+            display = display.rstrip("/") + "/"
+        results.append(display)
+
+    return results
 
 
 def _input_emails(prompt: str, prefill: str, required: bool) -> str | None:
@@ -393,11 +455,49 @@ def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
             continue
 
         if choice == add_att_idx:
-            from tep.input import read_input_cooked
-            path = read_input_cooked(_("File path: "))
+            from tep.input import read_input_cooked, confirm
+            path = read_input_cooked(_("File path: "),
+                                     completer=_path_completer,
+                                     multival=False)
             if path:
                 path = os.path.expanduser(path.strip())
-                if os.path.isfile(path):
+                norm = os.path.normpath(path)
+                if os.path.isdir(norm):
+                    writeln(_("'{path}' is a directory.").format(
+                        path=os.path.basename(norm)))
+                    if not confirm(_("Attach all files from directory? (y/n)")):
+                        continue
+                    files = sorted(e for e in os.listdir(norm)
+                                   if os.path.isfile(os.path.join(norm, e)))
+                    if not files:
+                        writeln(red(_("No files in directory.")))
+                        continue
+                    if confirm(_("Compress into zip? (y/n)")):
+                        import zipfile
+                        import tempfile as _tf
+                        with _tf.NamedTemporaryFile(
+                                suffix=".zip", delete=False) as tmp:
+                            tmp_path = tmp.name
+                        with zipfile.ZipFile(tmp_path, "w",
+                                             zipfile.ZIP_DEFLATED) as zf:
+                            for fn in files:
+                                zf.write(os.path.join(norm, fn), fn)
+                        with open(tmp_path, "rb") as f:
+                            data = f.read()
+                        os.unlink(tmp_path)
+                        arc = os.path.basename(norm) + ".zip"
+                        attachments.append((arc, data))
+                        writeln(_("Added: {name} ({size})").format(
+                            name=arc, size=format_size(len(data))))
+                    else:
+                        count = 0
+                        for fn in files:
+                            with open(os.path.join(norm, fn), "rb") as f:
+                                data = f.read()
+                            attachments.append((fn, data))
+                            count += 1
+                        writeln(_("Added files: {count}").format(count=count))
+                elif os.path.isfile(path):
                     with open(path, "rb") as f:
                         data = f.read()
                     attachments.append((os.path.basename(path), data))

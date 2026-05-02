@@ -141,9 +141,7 @@ class _ProtocolSettingsBase(Screen):
         prefill = self._acc.get("oauth2_token_cmd", "")
         if not prefill:
             prefill = self._suggest_token_cmd()
-        v = read_input_cooked(
-            _("Token command: "),
-            prefill=prefill)
+        v = read_input_cooked(_("Token command: "), prefill=prefill)
         if v is None:
             return ScreenResult.none()
         v = v.strip()

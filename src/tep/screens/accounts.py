@@ -6,13 +6,10 @@ from tep.cache import Cache
 from tep.i18n import _
 from tep.config import Config
 from tep.display import (
-
     format_account_row,
     paginate,
     render_hint,
     render_list_items,
-    render_status,
-    writeln,
 )
 from tep.imap_client import ImapClient
 from tep.screens.base import Screen, ScreenResult

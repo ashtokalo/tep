@@ -2,7 +2,27 @@
 
 All notable changes to tep are documented in this file.
 
-## [0.3.1] - 2026-04-26
+## [0.3.1] - 2026-05-02
+
+### Attachment file path completion
+- **Tab/Shift+Tab completion** for file paths when adding attachments in compose
+  preview menu. Same UX as email address completion: Tab cycles forward,
+  Shift+Tab cycles backward, Escape cancels.
+- **Empty field → `~/`**: pressing Tab on empty input inserts `~/` as starting
+  point, next Tab lists home directory contents.
+- **Case-insensitive prefix filter**: typing partial name and pressing Tab
+  filters directory entries by prefix (case-insensitive).
+- **Directory support**: selecting a directory prompts to attach all files from
+  it (non-recursive). Two options: compress into zip archive, or attach each
+  file individually.
+- **Hidden files**: dotfiles excluded from completion unless prefix starts
+  with `.`. Directories sorted before files in completion list.
+- **`multival` parameter** for `LineEditor`/`read_input_cooked`: disables
+  comma-based token splitting (designed for email fields) so file paths
+  containing commas work correctly.
+- **Completion state reset fix**: editing keys (Backspace, Delete, Ctrl+U, etc.)
+  now properly reset completion state, so Tab after editing re-queries the
+  completer with updated text.
 
 ### HTML compose (Markdown → HTML)
 - **HTML version toggle** in compose preview menu — creates `multipart/alternative`

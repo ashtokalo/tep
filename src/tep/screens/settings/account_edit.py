@@ -101,8 +101,7 @@ class AccountEditScreen(Screen):
 
     def _edit_email(self) -> ScreenResult:
         writeln(dim(_("Email for From header. Empty = use login.")))
-        v = read_input_cooked("Email: ",
-                              prefill=self._acc.get("email", ""))
+        v = read_input_cooked("Email: ", prefill=self._acc.get("email", ""))
         if v is None:
             return ScreenResult.none()
         v = v.strip()

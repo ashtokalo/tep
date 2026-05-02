@@ -13,7 +13,6 @@ from tep.utils import (
     bold,
     cyan,
     dim,
-    format_date,
     format_date_list,
     get_terminal_width,
     green,

@@ -59,7 +59,7 @@ class SettingsScreen(Screen):
         return ScreenResult.none()
 
     def _edit_downloads(self) -> ScreenResult:
-        path = read_input_cooked(_("Downloads folder [{path}]: ").format(path=self.config.downloads_dir))
+        path = read_input_cooked(_("Downloads folder: "), prefill=self.config.downloads_dir)
         if path:
             self.config.downloads_dir = path
             self.config.save()

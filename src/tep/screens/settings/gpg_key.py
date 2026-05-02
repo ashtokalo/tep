@@ -107,8 +107,7 @@ class GpgKeyScreen(Screen):
         from_name = self._acc.get("from_name", "")
         email = self._acc.get("email", "") or login
 
-        name = read_input_cooked(_("Name for key: "),
-                                 prefill=from_name)
+        name = read_input_cooked(_("Name for key: "), prefill=from_name)
         if name is None:
             return ScreenResult.none()
         name = name.strip()
@@ -269,8 +268,7 @@ class GpgKeyScreen(Screen):
             return ScreenResult.none()
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{key_id[-8:]}_secret.asc")
-        path = read_input_cooked(_("Save private+public key: "),
-                                 prefill=default_path)
+        path = read_input_cooked(_("Save private+public key: "), prefill=default_path)
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())
@@ -326,8 +324,7 @@ class GpgKeyScreen(Screen):
         return ScreenResult.none()
 
     def _manual_input(self) -> ScreenResult:
-        v = read_input_cooked("GPG Key ID: ",
-                              prefill=self._acc.get("gpg_key", ""))
+        v = read_input_cooked("GPG Key ID: ", prefill=self._acc.get("gpg_key", ""))
         if v is None:
             return ScreenResult.none()
         v = v.strip()

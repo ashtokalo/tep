@@ -9,12 +9,10 @@ from tep.display import (
     paginate,
     render_hint,
     render_list_items,
-    render_status,
     writeln,
 )
 from tep.imap_client import FolderInfo, ImapClient
 from tep.screens.base import Screen, ScreenResult
-from tep.utils import red
 
 logger = logging.getLogger(__name__)
 

@@ -45,8 +45,7 @@ class EditingSettingsScreen(Screen):
         return ScreenResult.none()
 
     def _edit_editor(self) -> ScreenResult:
-        editor = read_input_cooked(
-            _("Editor [{editor}]: ").format(editor=self.config.get_editor()))
+        editor = read_input_cooked(_("Editor: "), prefill=self.config.get_editor())
         if editor:
             self.config.editor = editor
             self.config.save()

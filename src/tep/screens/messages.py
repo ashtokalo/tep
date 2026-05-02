@@ -11,12 +11,10 @@ from tep.display import (
     format_message_row,
     render_hint,
     render_message_list,
-    render_status,
     writeln,
 )
 from tep.imap_client import ImapClient, MessageInfo
 from tep.screens.base import Screen, ScreenResult
-from tep.utils import dim, red, yellow
 
 logger = logging.getLogger(__name__)
 

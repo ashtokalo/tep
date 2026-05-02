@@ -210,12 +210,14 @@ def confirm(message: str) -> bool:
 
 
 def read_input_cooked(prompt: str, prefill: str | None = None,
-                      completer: "callable | None" = None) -> str | None:
+                      completer: "callable | None" = None,
+                      multival: bool = True) -> str | None:
     """Read a line with full editing. Returns None if cancelled.
-    completer: optional callback(text) -> list[str] for Tab completion."""
+    completer: optional callback(text) -> list[str] for Tab completion.
+    multival: split on comma (email fields) vs full text (file paths)."""
     from tep.line_editor import LineEditor
     return LineEditor().read(prompt, prefill=prefill or "",
-                             completer=completer)
+                             completer=completer, multival=multival)
 
 
 def read_password(prompt: str = "") -> str | None:
