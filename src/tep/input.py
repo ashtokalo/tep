@@ -28,6 +28,22 @@ KEY_SHIFT_TAB = "shift_tab"
 _fd = sys.stdin.fileno()
 
 
+_CURSOR_HIDE = "\033[?25l"
+_CURSOR_SHOW = "\033[?25h"
+
+
+def hide_cursor():
+    """Hide the terminal cursor."""
+    sys.stdout.write(_CURSOR_HIDE)
+    sys.stdout.flush()
+
+
+def show_cursor():
+    """Show the terminal cursor."""
+    sys.stdout.write(_CURSOR_SHOW)
+    sys.stdout.flush()
+
+
 class RawTerminal:
     """Context manager for raw terminal mode."""
 
@@ -37,9 +53,13 @@ class RawTerminal:
     def __enter__(self):
         self._old_settings = termios.tcgetattr(_fd)
         tty.setraw(_fd)
+        from tep.terminal import detect
+        detect()
+        hide_cursor()
         return self
 
     def __exit__(self, *args):
+        show_cursor()
         if self._old_settings is not None:
             termios.tcsetattr(_fd, termios.TCSADRAIN, self._old_settings)
             self._old_settings = None

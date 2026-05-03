@@ -93,4 +93,4 @@ class ContactsScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self):
-        return _("q:back j/k:scroll d:del h:help")
+        return _("q:back h:help")

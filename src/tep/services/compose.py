@@ -7,7 +7,6 @@ Interactive flow:
 """
 
 import os
-import tempfile
 
 from tep.config import Config
 from tep.i18n import _
@@ -251,21 +250,8 @@ def _input_fields(to: str = "", cc: str = "", bcc: str = "",
 
 def _edit_body(config: Config, prefill: str = "") -> str | None:
     """Open $EDITOR for message body."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False,
-                                     encoding="utf-8") as f:
-        f.write(prefill)
-        tmp = f.name
-
-    editor = config.get_editor()
-    os.system(f"{editor} {tmp}")
-
-    try:
-        with open(tmp, "r", encoding="utf-8") as f:
-            body = f.read()
-        os.unlink(tmp)
-        return body
-    except Exception:
-        return None
+    from tep.utils import run_editor
+    return run_editor(config, prefill)
 
 
 def _preview_loop(config, to_addrs, cc_addrs, bcc_addrs, subject, body,
@@ -502,19 +488,9 @@ def open_editor_and_parse(config: Config, to: str = "", cc: str = "",
     """Open $EDITOR with pre-filled email, return parsed result or None."""
     content = f"To: {to}\nCc: {cc}\nSubject: {subject}\n\n{body}"
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".eml", delete=False,
-                                     encoding="utf-8") as f:
-        f.write(content)
-        tmp = f.name
-
-    editor = config.get_editor()
-    os.system(f"{editor} {tmp}")
-
-    try:
-        with open(tmp, "r", encoding="utf-8") as f:
-            edited = f.read()
-        os.unlink(tmp)
-    except Exception:
+    from tep.utils import run_editor
+    edited = run_editor(config, content, suffix=".eml")
+    if edited is None:
         return None
 
     return parse_email_content(edited, subject)

@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 class ReaderScreen(Screen):
     _is_single_message = True  # commands auto-resolve to current message
+    help_id = "reader"
 
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, folder_raw: str, folder_name: str,
@@ -657,7 +658,7 @@ class ReaderScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return _("q:back d:del r:reply f:fwd x:export v:verify u:unread i:flag h:help")
+        return _("q:back h:help")
 
 
     # _MovePicker and _BulkMovePicker replaced by FolderPicker in _helpers.py

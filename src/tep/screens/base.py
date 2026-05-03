@@ -54,6 +54,7 @@ class Screen:
 
     modified = False  # Set to True when screen made changes (delete/move)
     _bg_loading = False  # True while background fetch in progress
+    help_id = ""  # Override for screen-specific help (help_screen_{id}.md)
 
     def get_breadcrumb(self) -> list[str]:
         """Return breadcrumb path parts."""
@@ -79,7 +80,7 @@ class Screen:
 
     def get_hint(self) -> str:
         """Return hint text for the bottom line."""
-        return _("q:back j/k:scroll h:help")
+        return _("q:back h:help")
 
     def resolve_index(self, idx: int) -> str | None:
         """Resolve on-screen index to a full message path (/account/folder/#uid).

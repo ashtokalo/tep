@@ -20,6 +20,46 @@ def clear_screen():
     os.system("clear" if os.name == "posix" else "cls")
 
 
+def _open_editor(path: str, config=None):
+    """Open a file in the user's editor with cursor visible."""
+    import sys
+    if config:
+        editor = config.get_editor()
+    else:
+        editor = os.environ.get("EDITOR", os.environ.get("VISUAL", "nano"))
+    sys.stdout.write("\033[?25h")  # show cursor
+    sys.stdout.flush()
+    os.system(f"{editor} {path}")
+    sys.stdout.write("\033[?25l")  # hide cursor
+    sys.stdout.flush()
+
+
+def run_editor(config=None, text: str = "", suffix: str = ".txt") -> str | None:
+    """Edit text in external editor. Returns edited content or None.
+
+    Creates a temp file with text, opens editor, reads result, cleans up."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", suffix=suffix, delete=False,
+                                     encoding="utf-8") as f:
+        f.write(text)
+        tmp = f.name
+    _open_editor(tmp, config)
+    try:
+        with open(tmp, "r", encoding="utf-8") as f:
+            result = f.read()
+        os.unlink(tmp)
+        return result
+    except Exception:
+        return None
+
+
+def open_editor(path: str, config=None):
+    """Open existing file in editor with cursor visible.
+
+    For editing persistent files in-place (no temp file lifecycle)."""
+    _open_editor(path, config)
+
+
 import re as _re
 
 # All control chars (C0, DEL), ESC sequences, zero-width, bidi overrides

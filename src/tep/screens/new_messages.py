@@ -26,6 +26,7 @@ def _parse_date(date_str: str) -> float:
 
 class NewMessagesScreen(Screen):
     """Aggregated new messages from all accounts."""
+    help_id = "messages"
 
     def __init__(self, config: Config, connections: dict[int, ImapClient], cache=None):
         self.config = config
@@ -230,4 +231,4 @@ class NewMessagesScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return _("q:back j/k:scroll h:help")
+        return _("q:back h:help")

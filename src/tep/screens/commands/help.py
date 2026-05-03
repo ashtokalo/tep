@@ -31,7 +31,13 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
             writeln(dim(_("Type 'help topics' for available topics.")))
             return ScreenResult.none()
     else:
-        text = load_text("help")
+        # Screen-specific help, fallback to base
+        help_id = getattr(ctx, "help_id", "")
+        text = ""
+        if help_id:
+            text = load_text(f"help_screen_{help_id}")
+        if not text:
+            text = load_text("help_screen")
 
     if not text:
         writeln(red(_("No help available.")))

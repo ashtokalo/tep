@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 
 class FoldersScreen(Screen):
+    help_id = "folders"
+
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, cache):
         self.config = config
@@ -148,4 +150,4 @@ class FoldersScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return _("q:back j/k:scroll s:search g:regex h:help")
+        return _("q:back h:help")

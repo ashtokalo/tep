@@ -68,8 +68,8 @@ class EditingSettingsScreen(Screen):
         if not tpl_path.exists():
             tpl_path.parent.mkdir(parents=True, exist_ok=True)
             tpl_path.write_text(get_default_template(), encoding="utf-8")
-        editor = self.config.get_editor()
-        os.system(f"{editor} {tpl_path}")
+        from tep.utils import open_editor
+        open_editor(str(tpl_path), self.config)
         # If content equals default, remove the file (use built-in)
         try:
             content = tpl_path.read_text(encoding="utf-8")

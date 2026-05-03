@@ -114,20 +114,10 @@ class AccountEditScreen(Screen):
         return ScreenResult.none()
 
     def _edit_signature(self) -> ScreenResult:
-        import os
-        import tempfile
+        from tep.utils import run_editor
         current = self._acc.get("signature", "")
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False,
-                                         encoding="utf-8") as f:
-            f.write(current)
-            tmp = f.name
-        editor = self.config.get_editor()
-        os.system(f"{editor} {tmp}")
-        try:
-            with open(tmp, "r", encoding="utf-8") as f:
-                new_sig = f.read()
-            os.unlink(tmp)
-        except Exception:
+        new_sig = run_editor(self.config, current)
+        if new_sig is None:
             return ScreenResult.none()
         new_sig = new_sig.rstrip()
         if new_sig:
@@ -139,20 +129,10 @@ class AccountEditScreen(Screen):
         return ScreenResult.none()
 
     def _edit_html_signature(self) -> ScreenResult:
-        import os
-        import tempfile
+        from tep.utils import run_editor
         current = self._acc.get("html_signature", "")
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False,
-                                         encoding="utf-8") as f:
-            f.write(current)
-            tmp = f.name
-        editor = self.config.get_editor()
-        os.system(f"{editor} {tmp}")
-        try:
-            with open(tmp, "r", encoding="utf-8") as f:
-                new_sig = f.read()
-            os.unlink(tmp)
-        except Exception:
+        new_sig = run_editor(self.config, current, suffix=".md")
+        if new_sig is None:
             return ScreenResult.none()
         new_sig = new_sig.rstrip()
         if new_sig:

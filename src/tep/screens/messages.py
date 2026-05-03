@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 class MessagesScreen(Screen):
+    help_id = "messages"
+
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, folder_raw: str, folder_name: str,
                  cache=None):
@@ -432,4 +434,4 @@ class MessagesScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self) -> str:
-        return _("q:back j/k:scroll b/e:top/end r:reply u:unread i:flag x:export s:search g:regex h:help")
+        return _("q:back h:help")

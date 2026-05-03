@@ -20,6 +20,7 @@ from tep.utils import dim, red, yellow
 
 class SearchResultsScreen(Screen):
     """Search results screen — messages matching a query."""
+    help_id = "messages"
 
     def __init__(self, config: Config, connections: dict[int, ImapClient],
                  account_id: int, folder_raw: str | None, context_name: str,
@@ -293,4 +294,4 @@ class SearchResultsScreen(Screen):
             self.page = max(0, self.total_pages - 1)
 
     def get_hint(self) -> str:
-        return _("q:back j/k:scroll d:del m:move u:unread i:flag x:export s:search g:regex h:help")
+        return _("q:back h:help")

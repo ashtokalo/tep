@@ -180,7 +180,7 @@ def run_token_cmd_interactive(cmd: str) -> tuple[str | None, str]:
 
     # --- Full terminal access ---
     _set_cooked()
-    sys.stdout.write("\033[2J\033[H")
+    sys.stdout.write("\033[?25h\033[2J\033[H")  # show cursor, clear screen
     sys.stdout.flush()
 
     try:
@@ -208,6 +208,8 @@ def run_token_cmd_interactive(cmd: str) -> tuple[str | None, str]:
         return None, str(e)
     finally:
         _restore_terminal()
+        sys.stdout.write("\033[?25l")  # hide cursor back
+        sys.stdout.flush()
 
 
 def _resolve_tep_cmd(cmd: str) -> str:

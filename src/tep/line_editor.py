@@ -59,6 +59,7 @@ class LineEditor:
                   full text as query (for file paths).
         Returns the entered string on Enter, or None on Esc/Ctrl+C.
         """
+        from tep.input import show_cursor, hide_cursor
         buf = list(prefill)
         cursor = len(buf)       # cursor position in buf
         hist_idx = len(history.items) if history else 0
@@ -67,6 +68,7 @@ class LineEditor:
         _comp_idx = -1
         _comp_saved = ""  # original text before completion
 
+        show_cursor()
         self._draw(prompt, buf, cursor, hidden)
 
         while True:
@@ -82,6 +84,7 @@ class LineEditor:
             if key == KEY_ENTER:
                 sys.stdout.write("\r\n")
                 sys.stdout.flush()
+                hide_cursor()
                 result = "".join(buf)
                 if history and result:
                     history.add(result)
@@ -99,6 +102,7 @@ class LineEditor:
                     continue
                 # Erase the line
                 self._erase(prompt, buf)
+                hide_cursor()
                 return None
 
             # Cursor movement

@@ -82,8 +82,10 @@ def render_command_prompt(parts: list[str]):
 
 def build_command_prompt(parts: list[str]) -> str:
     """Build command prompt string (with ANSI codes)."""
+    from tep.terminal import supports_utf8
     path = "/" + "/".join(parts) if parts else "/"
-    return f"{bold(path)} {bold(cyan(':'))} "
+    marker = "❯" if supports_utf8() else ">"
+    return f"{bold(path)} {bold(cyan(marker))} "
 
 
 def paginate(items: list, page: int) -> tuple[list, int]:

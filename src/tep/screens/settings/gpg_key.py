@@ -338,4 +338,4 @@ class GpgKeyScreen(Screen):
         return ScreenResult.none()
 
     def get_hint(self):
-        return _("q:back")
+        return _("q:back h:help")

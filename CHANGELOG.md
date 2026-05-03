@@ -32,6 +32,23 @@ All notable changes to tep are documented in this file.
   `parse_message()` and to **attachment viewing** (HTML, PDF, plain text,
   CSV, Markdown) in `convert_for_viewing()`. JSON/XML/image output unchanged.
 
+### Terminal capabilities
+- **`terminal.py`** — new module for terminal capability detection.
+  `detect()` runs on startup (in raw mode), `supports_utf8()` available
+  everywhere. Two-phase detection: cursor probe (DSR `\033[6n`) for ground
+  truth, then locale/env fallback (`sys.stdout.encoding`, `LC_CTYPE`, `LANG`).
+- **Cursor visibility**: hidden during screen display, shown for text input
+  (command mode, line editor, external editor, OAuth2 setup). Restored on exit.
+
+### Screen-specific help
+- **`help_id`** class attribute on Screen: `h` key and `:help` load
+  `help_screen_{id}.md` first, fall back to `help_screen.md`.
+- Per-screen help files: `help_screen_messages.md` (message list / search /
+  new messages), `help_screen_reader.md`, `help_screen_folders.md`.
+- Renamed `help.md` → `help_screen.md` (base fallback).
+- **Simplified hint line**: all screens show only `q:back h:help` (or
+  `q:quit h:help` on main screen). Detailed key listings moved to help files.
+
 ### Settings reorganization
 - **Downloads folder** moved from main settings screen to Settings → Data
   storage (first item). Input now supports Tab path completion.

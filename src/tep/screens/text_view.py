@@ -72,4 +72,4 @@ class TextViewScreen(Screen):
         self._scroll_offset = max(0, self._scroll_offset - count)
 
     def get_hint(self) -> str:
-        return _("q:back j/k:scroll")
+        return _("q:back h:help")

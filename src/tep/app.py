@@ -39,8 +39,13 @@ from tep.utils import clear_screen, dim, red, yellow
 
 logger = logging.getLogger(__name__)
 
-def _get_help_text() -> str:
-    return load_text("help")
+def _get_help_text(screen=None) -> str:
+    help_id = getattr(screen, "help_id", "")
+    if help_id:
+        text = load_text(f"help_screen_{help_id}")
+        if text:
+            return text
+    return load_text("help_screen")
 
 
 class App:
@@ -399,6 +404,9 @@ class App:
             client.disconnect()
         self.connections.clear()
         self.cache.close()
+        # Restore cursor before force exit
+        from tep.input import show_cursor
+        show_cursor()
         # Force exit — bg threads may be stuck in IMAP socket I/O
         import os as _os
         _os._exit(0)
@@ -592,7 +600,8 @@ class App:
         import os, time
         from tep.input import _has_byte
         if not text:
-            text = _get_help_text()
+            screen = self._stack[-1] if self._stack else None
+            text = _get_help_text(screen)
         self.bg.drain_notify()
         clear_screen()
         from tep.utils import render_markdown
