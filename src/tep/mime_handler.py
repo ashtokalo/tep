@@ -279,6 +279,10 @@ def parse_message(msg: Message) -> ParsedMessage:
     if parsed.html_body and not parsed.text_body:
         parsed.text_body = convert_html_to_text(parsed.html_body)
 
+    if parsed.text_body:
+        from tep.utils import collapse_blank_lines
+        parsed.text_body = collapse_blank_lines(parsed.text_body)
+
     return parsed
 
 
@@ -550,17 +554,20 @@ def can_view(content_type: str, filename: str = "") -> bool:
 
 def convert_for_viewing(attachment: Attachment) -> str | None:
     """Convert attachment to text for viewing. Returns text or None."""
+    from tep.utils import collapse_blank_lines
+
     ct = _effective_type(attachment.content_type, attachment.filename)
 
     if ct == "text/html":
         try:
             html = attachment.data.decode("utf-8", errors="replace")
-            return convert_html_to_text(html)
+            return collapse_blank_lines(convert_html_to_text(html))
         except Exception:
             return None
 
     if ct == "application/pdf":
-        return _convert_pdf_to_text(attachment.data)
+        text = _convert_pdf_to_text(attachment.data)
+        return collapse_blank_lines(text) if text else None
 
     if ct == "application/json":
         try:
@@ -584,7 +591,8 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
 
     if ct in ("text/plain", "text/csv", "text/markdown"):
         try:
-            return attachment.data.decode("utf-8", errors="replace")
+            return collapse_blank_lines(
+                attachment.data.decode("utf-8", errors="replace"))
         except Exception:
             return None
 

@@ -24,6 +24,14 @@ All notable changes to tep are documented in this file.
   now properly reset completion state, so Tab after editing re-queries the
   completer with updated text.
 
+### Blank line collapsing
+- **`collapse_blank_lines()`** — post-processing that replaces multiple
+  consecutive blank lines with a single blank line. Whitespace-only lines
+  treated as blank.
+- Applied to **message bodies** (plain text and HTML-converted) in
+  `parse_message()` and to **attachment viewing** (HTML, PDF, plain text,
+  CSV, Markdown) in `convert_for_viewing()`. JSON/XML/image output unchanged.
+
 ### Settings reorganization
 - **Downloads folder** moved from main settings screen to Settings → Data
   storage (first item). Input now supports Tab path completion.

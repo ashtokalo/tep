@@ -35,6 +35,33 @@ _UNSAFE_RE = _re.compile(
 )
 
 
+def collapse_blank_lines(text: str) -> str:
+    """Replace multiple consecutive blank lines with a single blank line."""
+    # Normalize lines containing only whitespace or invisible chars to empty
+    text = _BLANK_LINE_RE.sub('', text)
+    # Collapse 3+ newlines into 2 (one blank line)
+    return _re.sub(r'\n{3,}', '\n\n', text)
+
+
+# Line consisting entirely of whitespace / invisible Unicode characters
+_BLANK_LINE_RE = _re.compile(
+    r'^['
+    r'\t '                              # tab, space
+    r'\xa0'                             # NBSP
+    r'\u200b\u200c\u200d\u2060\ufeff'   # zero-width chars
+    r'\u202a-\u202e\u2066-\u2069'       # bidi overrides
+    r'\u2000-\u200a'                    # Unicode spaces (en/em/thin/etc.)
+    r'\u205f\u3000'                     # medium math space, ideographic space
+    r'\u2800'                           # Braille Pattern Blank
+    r'\u00ad'                           # soft hyphen
+    r'\u180e'                           # Mongolian vowel separator
+    r'\u2028\u2029'                     # line/paragraph separator
+    r'\ufff9-\ufffb'                    # interlinear annotation anchors
+    r'\U000e0001\U000e0020-\U000e007f'  # tag characters
+    r']+$', flags=_re.MULTILINE
+)
+
+
 def sanitize(text: str) -> str:
     """Replace control characters, escape sequences, and invisible chars with spaces.
     Applied to email data (subject, sender) BEFORE our ANSI formatting.
