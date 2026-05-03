@@ -220,6 +220,66 @@ def read_input_cooked(prompt: str, prefill: str | None = None,
                              completer=completer, multival=multival)
 
 
+def path_completer(query: str) -> list[str]:
+    """Tab-completion callback for file path input."""
+    if not query:
+        return ["~/"]
+
+    expanded = os.path.expanduser(query)
+
+    if os.path.isdir(expanded) and expanded.endswith("/"):
+        parent = expanded
+        name_prefix = ""
+    else:
+        parent = os.path.dirname(expanded) or "."
+        name_prefix = os.path.basename(expanded)
+
+    if not os.path.isdir(parent):
+        return []
+
+    try:
+        entries = os.listdir(parent)
+    except (PermissionError, OSError):
+        return []
+
+    # Skip hidden files unless prefix starts with dot
+    if not name_prefix.startswith("."):
+        entries = [e for e in entries if not e.startswith(".")]
+
+    # Case-insensitive prefix filter
+    if name_prefix:
+        lp = name_prefix.lower()
+        entries = [e for e in entries if e.lower().startswith(lp)]
+
+    if not entries:
+        return []
+
+    # Directories first, then alphabetically
+    entries.sort(key=lambda e: (not os.path.isdir(os.path.join(parent, e)),
+                                e.lower()))
+
+    home = os.path.expanduser("~")
+    results = []
+    for entry in entries:
+        full = os.path.join(parent, entry)
+        if query.startswith("~"):
+            if full == home:
+                display = "~"
+            elif full.startswith(home + "/"):
+                display = "~" + full[len(home):]
+            else:
+                display = full
+        else:
+            display = full
+        if display.startswith("./"):
+            display = display[2:]
+        if os.path.isdir(full):
+            display = display.rstrip("/") + "/"
+        results.append(display)
+
+    return results
+
+
 def read_password(prompt: str = "") -> str | None:
     """Read password without echo. Returns None if cancelled."""
     from tep.line_editor import LineEditor

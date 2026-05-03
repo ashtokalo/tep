@@ -4,7 +4,6 @@ from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
 from tep.i18n import _
 from tep.imap_client import ImapClient
-from tep.input import read_input_cooked
 from tep.screens.base import Screen, ScreenResult
 
 
@@ -28,7 +27,6 @@ class SettingsScreen(Screen):
             _("Data storage"),
             _("View"),
             _("Editing"),
-            _("Downloads folder: {path}").format(path=self.config.downloads_dir),
             _("Language: {lang}").format(lang=lang),
         ]
         render_list_items(rows)
@@ -53,17 +51,7 @@ class SettingsScreen(Screen):
             from tep.screens.settings.editing import EditingSettingsScreen
             return ScreenResult.push(EditingSettingsScreen(self.config))
         if key == "5":
-            return self._edit_downloads()
-        if key == "6":
             return self._select_language()
-        return ScreenResult.none()
-
-    def _edit_downloads(self) -> ScreenResult:
-        path = read_input_cooked(_("Downloads folder: "), prefill=self.config.downloads_dir)
-        if path:
-            self.config.downloads_dir = path
-            self.config.save()
-            writeln(_("Saved."))
         return ScreenResult.none()
 
     def _select_language(self) -> ScreenResult:

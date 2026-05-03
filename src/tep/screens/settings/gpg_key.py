@@ -4,7 +4,7 @@ from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
 from tep.i18n import _
 from tep.imap_client import ImapClient
-from tep.input import confirm, read_input_cooked, read_password
+from tep.input import confirm, path_completer, read_input_cooked, read_password
 from tep.screens.base import Screen, ScreenResult
 from tep.screens.settings.security import _format_gpg_key
 from tep.utils import dim, green, red, yellow
@@ -202,7 +202,8 @@ class GpgKeyScreen(Screen):
 
     def _import_key(self) -> ScreenResult:
         import os
-        path = read_input_cooked(_("Path to key file (.asc): "))
+        path = read_input_cooked(_("Path to key file (.asc): "),
+                                 completer=path_completer, multival=False)
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())
@@ -244,7 +245,8 @@ class GpgKeyScreen(Screen):
             return ScreenResult.none()
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{key_id[-8:]}_public.asc")
-        path = read_input_cooked(_("Save public key: "), prefill=default_path)
+        path = read_input_cooked(_("Save public key: "), prefill=default_path,
+                                 completer=path_completer, multival=False)
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())
@@ -268,7 +270,8 @@ class GpgKeyScreen(Screen):
             return ScreenResult.none()
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{key_id[-8:]}_secret.asc")
-        path = read_input_cooked(_("Save private+public key: "), prefill=default_path)
+        path = read_input_cooked(_("Save private+public key: "), prefill=default_path,
+                                 completer=path_completer, multival=False)
         if not path:
             return ScreenResult.none()
         path = os.path.expanduser(path.strip())

@@ -5,7 +5,7 @@ import os
 from tep.config import Config
 from tep.i18n import _
 from tep.display import render_hint, render_list_items, writeln
-from tep.input import read_input_cooked
+from tep.input import path_completer, read_input_cooked
 from tep.mime_handler import Attachment, can_view, convert_for_viewing, save_attachment
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import format_size, green, red, yellow
@@ -134,7 +134,8 @@ class AttachmentScreen(Screen):
         default_path = os.path.expanduser(
             f"{self.config.downloads_dir}/{self.attachment.filename}"
         )
-        path = read_input_cooked(_("Save to: "), prefill=default_path)
+        path = read_input_cooked(_("Save to: "), prefill=default_path,
+                                 completer=path_completer, multival=False)
         if path is None:
             return ScreenResult.none()
         if not path:

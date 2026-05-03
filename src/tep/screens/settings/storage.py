@@ -3,7 +3,7 @@
 from tep.config import Config
 from tep.display import render_hint, render_list_items, writeln
 from tep.i18n import _
-from tep.input import confirm, read_input_cooked
+from tep.input import confirm, path_completer, read_input_cooked
 from tep.screens.base import Screen, ScreenResult
 from tep.utils import dim, green, red, yellow
 
@@ -33,6 +33,7 @@ class StorageSettingsScreen(Screen):
         encrypted = green(_("yes")) if self.config.cache_encrypted else _("no")
 
         rows = [
+            _("Downloads folder: {path}").format(path=self.config.downloads_dir),
             _("Size limit: {limit} (current: {size})").format(
                 limit=limit_str, size=size_str),
             _("Cache message bodies: {value}").format(value=bodies),
@@ -45,15 +46,27 @@ class StorageSettingsScreen(Screen):
 
     def handle_key(self, key):
         if key == "0":
-            return self._edit_limit()
+            return self._edit_downloads()
         if key == "1":
-            return self._toggle_bodies()
+            return self._edit_limit()
         if key == "2":
-            return self._toggle_encrypted()
+            return self._toggle_bodies()
         if key == "3":
-            return self._show_stats()
+            return self._toggle_encrypted()
         if key == "4":
+            return self._show_stats()
+        if key == "5":
             return self._clear_cache()
+        return ScreenResult.none()
+
+    def _edit_downloads(self) -> ScreenResult:
+        path = read_input_cooked(_("Downloads folder: "),
+                                 prefill=self.config.downloads_dir,
+                                 completer=path_completer, multival=False)
+        if path:
+            self.config.downloads_dir = path
+            self.config.save()
+            writeln(_("Saved."))
         return ScreenResult.none()
 
     def _edit_limit(self) -> ScreenResult:

@@ -2,19 +2,19 @@
 
 All notable changes to tep are documented in this file.
 
-## [0.3.1] - 2026-05-02
+## [0.3.1] - 2026-05-03
 
-### Attachment file path completion
-- **Tab/Shift+Tab completion** for file paths when adding attachments in compose
-  preview menu. Same UX as email address completion: Tab cycles forward,
-  Shift+Tab cycles backward, Escape cancels.
+### File path completion
+- **`path_completer`** — shared Tab-completion for file paths, used in all file
+  input dialogs: attachments, save attachment, GPG key import/export, downloads
+  folder setting. Moved to `input.py` for reuse across modules.
 - **Empty field → `~/`**: pressing Tab on empty input inserts `~/` as starting
   point, next Tab lists home directory contents.
 - **Case-insensitive prefix filter**: typing partial name and pressing Tab
   filters directory entries by prefix (case-insensitive).
-- **Directory support**: selecting a directory prompts to attach all files from
-  it (non-recursive). Two options: compress into zip archive, or attach each
-  file individually.
+- **Directory attachment**: selecting a directory prompts to attach all files
+  from it (non-recursive). Two options: compress into zip archive, or attach
+  each file individually.
 - **Hidden files**: dotfiles excluded from completion unless prefix starts
   with `.`. Directories sorted before files in completion list.
 - **`multival` parameter** for `LineEditor`/`read_input_cooked`: disables
@@ -23,6 +23,10 @@ All notable changes to tep are documented in this file.
 - **Completion state reset fix**: editing keys (Backspace, Delete, Ctrl+U, etc.)
   now properly reset completion state, so Tab after editing re-queries the
   completer with updated text.
+
+### Settings reorganization
+- **Downloads folder** moved from main settings screen to Settings → Data
+  storage (first item). Input now supports Tab path completion.
 
 ### HTML compose (Markdown → HTML)
 - **HTML version toggle** in compose preview menu — creates `multipart/alternative`
