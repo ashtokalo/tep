@@ -89,14 +89,14 @@ class AttachmentScreen(Screen):
         )
         if not gpg_available():
             writeln(red(_("GPG is not installed.")))
-            confirm(_("Press Enter"))
+            confirm(_("Press any key"))
             return ScreenResult.none()
 
         data = self.attachment.data
         keys = inspect_key_file(data)
         if not keys:
             writeln(red(_("Failed to recognize key in file.")))
-            confirm(_("Press Enter"))
+            confirm(_("Press any key"))
             return ScreenResult.none()
 
         writeln(_("Keys in file:"))
@@ -116,7 +116,7 @@ class AttachmentScreen(Screen):
 
         if all_exist:
             writeln(green(_("All keys already imported.")))
-            confirm(_("Press Enter"))
+            confirm(_("Press any key"))
             return ScreenResult.none()
 
         if not confirm(_("Import? (y/n)")):
@@ -127,7 +127,7 @@ class AttachmentScreen(Screen):
             writeln(green(_("Key imported.")))
         else:
             writeln(red(_("Import error: {error}").format(error=msg[:200])))
-        confirm(_("Press Enter"))
+        confirm(_("Press any key"))
         return ScreenResult.none()
 
     def _save(self) -> ScreenResult:

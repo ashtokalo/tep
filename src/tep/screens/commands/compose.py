@@ -34,6 +34,7 @@ def _compose_blank(ctx, acc) -> ScreenResult:
     from tep.services.compose import compose_interactive, save_draft
     from tep.screens._helpers import gpg_defaults, send_from_result, handle_send_result
 
+    render_status(_("New message"))
     gpg_key, gpg_sign, gpg_attach = gpg_defaults(acc)
     result = compose_interactive(
         ctx.config,

@@ -18,7 +18,7 @@ class ViewSettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return [_("settings"), _("view")]
+        return [_("Settings"), _("View")]
 
     def render(self):
         preview = green(_("on")) if self.config.message_list_preview else _("off")

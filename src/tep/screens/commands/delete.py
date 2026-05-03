@@ -128,7 +128,7 @@ def _delete_folders(ctx, folder_paths: list[str]) -> ScreenResult:
         err = client.delete_folder(raw)
         if err:
             writeln(red(err))
-            confirm(_("Press Enter"))
+            confirm(_("Press any key"))
         else:
             writeln(green(_('Folder "{name}" deleted.').format(name=folder_name)))
             ctx.invalidate_folders(account_id)

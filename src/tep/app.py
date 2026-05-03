@@ -404,11 +404,13 @@ class App:
             client.disconnect()
         self.connections.clear()
         self.cache.close()
-        # Restore cursor before force exit
-        from tep.input import show_cursor
-        show_cursor()
-        # Force exit — bg threads may be stuck in IMAP socket I/O
+        # Clear screen, restore cursor before force exit
         import os as _os
+        from tep.input import show_cursor
+        sys.stdout.write("\033[2J\033[H")
+        show_cursor()
+        sys.stdout.flush()
+        # Force exit — bg threads may be stuck in IMAP socket I/O
         _os._exit(0)
 
     def _current_screen(self) -> Screen | None:
@@ -511,7 +513,8 @@ class App:
     def _enter_command_mode(self, screen: Screen, prefill: str):
         """Enter : command mode with optional prefill."""
         from tep.display import build_command_prompt
-        sys.stdout.write("\r\033[K")
+        # Move up to blank separator, clear it and prompt line, re-add separator
+        sys.stdout.write("\033[A\r\033[J\033[K\r\n")
         sys.stdout.flush()
         prompt = build_command_prompt(screen.get_breadcrumb())
         cmd = read_line_raw(prompt, prefill, history=self._cmd_history)
@@ -575,6 +578,19 @@ class App:
             getattr(screen, "page", 0),
             getattr(screen, "total_pages", 0),
             screen.get_loading_progress(),
+        )
+
+    def _refresh_spinner(self):
+        """Update just the breadcrumb/spinner line without full screen re-render."""
+        screen = self._current_screen()
+        if not screen:
+            return
+        # Move up to blank separator line, clear it and the prompt line below
+        sys.stdout.write("\033[A\r\033[J")
+        render_breadcrumb(
+            screen.get_breadcrumb(),
+            getattr(screen, "page", 0),
+            getattr(screen, "total_pages", 0),
         )
 
     def _handle_result(self, result: ScreenResult):
@@ -931,7 +947,9 @@ class App:
             while True:
                 try:
                     # Wait for keypress with timeout — also wakes on bg task completion
-                    if not wait_for_key(2.0, extra_fds=[self.bg.notify_fd]):
+                    # Shorter timeout when bg tasks pending (spinner animation)
+                    timeout = 1.0 if self.bg.pending_count() > 0 else 2.0
+                    if not wait_for_key(timeout, extra_fds=[self.bg.notify_fd]):
                         # No keypress — check for background updates
                         self.bg.drain_notify()
                         self._periodic_sync()
@@ -943,10 +961,11 @@ class App:
                         if changed:
                             self._render_current()
                         else:
-                            # Re-render for progress updates (linked search etc.)
                             screen = self._current_screen()
                             if screen and getattr(screen, "_linked_searching", False):
                                 self._render_current()
+                            elif self.bg.pending_count() > 0:
+                                self._refresh_spinner()
                         continue
 
                     # Process bg results
@@ -998,6 +1017,7 @@ class App:
 
                     # Digit selection
                     if key.isdigit():
+                        sys.stdout.write("\r\n")
                         result = screen.handle_key(key)
                         self._handle_result(result)
                         self._render_current()

@@ -32,7 +32,7 @@ def _stats(ctx) -> ScreenResult:
     writeln(f"  {_('Limit:')} {ctx.config.cache_max_mb} MB")
     for table, count in stats["tables"].items():
         writeln(f"  {table}: {count}")
-    confirm(_("Press Enter"))
+    confirm(_("Press any key"))
     return ScreenResult.none()
 
 
@@ -44,5 +44,5 @@ def _clean(ctx) -> ScreenResult:
         return ScreenResult.none()
     ctx.cache.clear()
     writeln(green(_("Cache cleared.")))
-    confirm(_("Press Enter"))
+    confirm(_("Press any key"))
     return ScreenResult.none()

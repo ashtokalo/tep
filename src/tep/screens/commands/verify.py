@@ -88,7 +88,7 @@ def _verify_parsed(parsed, raw_msg) -> ScreenResult:
         writeln(red(_("Signature: {status}").format(status=sig)))
 
     from tep.input import confirm
-    confirm(_("Press Enter"))
+    confirm(_("Press any key"))
     return ScreenResult.none()
 
 

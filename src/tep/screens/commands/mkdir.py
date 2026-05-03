@@ -14,7 +14,7 @@ from tep.utils import red, green
 
 def _error(msg: str) -> ScreenResult:
     writeln(red(msg))
-    confirm(_("Press Enter"))
+    confirm(_("Press any key"))
     return ScreenResult.none()
 
 
@@ -62,6 +62,6 @@ def run(ctx, cmd: str, args: str) -> ScreenResult:
         return _error(err)
 
     writeln(green(_('Folder "{name}" created.').format(name=name)))
-    confirm(_("Press Enter"))
+    confirm(_("Press any key"))
     ctx.invalidate_folders(account_id)
     return ScreenResult.none()

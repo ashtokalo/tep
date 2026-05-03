@@ -21,7 +21,7 @@ class EditingSettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return [_("settings"), _("editing")]
+        return [_("Settings"), _("Editing")]
 
     def render(self):
         html_label = _(_HTML_LABELS.get(self.config.html_compose, "only manually"))

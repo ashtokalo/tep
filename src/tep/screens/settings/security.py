@@ -30,8 +30,8 @@ class SecuritySettingsScreen(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return [_("settings"), _("accounts"),
-                self._acc.get("name", "?"), _("security")]
+        return [_("Settings"), _("Account management"),
+                self._acc.get("name", "?"), _("Security")]
 
     def render(self):
         a = self._acc

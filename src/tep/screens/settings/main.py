@@ -16,7 +16,7 @@ class SettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return [_("settings")]
+        return [_("Settings")]
 
     def render(self):
         from tep.i18n import get_lang

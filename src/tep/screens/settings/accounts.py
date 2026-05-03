@@ -18,7 +18,7 @@ class AccountsSettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return [_("settings"), _("accounts")]
+        return [_("Settings"), _("Account management")]
 
     def render(self):
         rows = [yellow(_("Add account"))]

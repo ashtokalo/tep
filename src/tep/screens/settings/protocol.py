@@ -41,7 +41,7 @@ class _ProtocolSettingsBase(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return [_("settings"), _("accounts"),
+        return [_("Settings"), _("Account management"),
                 self._acc.get("name", "?"), self._protocol]
 
     def render(self):
@@ -158,7 +158,7 @@ class _ProtocolSettingsBase(Screen):
                     writeln(red(error))
                 writeln(red(_("Command saved, but token not obtained — check the command.")))
             from tep.input import confirm
-            confirm(_("Press Enter"))
+            confirm(_("Press any key"))
         else:
             self._acc.pop("oauth2_token_cmd", None)
             writeln(_("Command cleared."))

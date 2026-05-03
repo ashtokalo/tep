@@ -16,7 +16,7 @@ class StorageSettingsScreen(Screen):
         self.total_pages = 0
 
     def get_breadcrumb(self):
-        return [_("settings"), _("data storage")]
+        return [_("Settings"), _("Data storage")]
 
     def render(self):
         # Current cache size
@@ -101,7 +101,7 @@ class StorageSettingsScreen(Screen):
         writeln(_("Encrypt cache: {status}").format(status=status))
         if self.config.cache_encrypted:
             writeln(dim(_("New data will be encrypted. Existing data stays as-is.")))
-        confirm(_("Press Enter"))
+        confirm(_("Press any key"))
         return ScreenResult.none()
 
     def _show_stats(self) -> ScreenResult:

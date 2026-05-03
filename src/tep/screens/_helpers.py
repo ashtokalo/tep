@@ -78,7 +78,7 @@ class FolderPicker(Screen):
     def get_breadcrumb(self):
         verb = _("Copy to") if self.copy_only else _("Move to")
         if self._showing_accounts:
-            return [verb, _("account")]
+            return [verb, _("Other account")]
         if self._showing_account_folders is not None:
             acc = self.config.get_account(self._showing_account_folders)
             name = acc.get("name", "?") if acc else "?"
@@ -286,7 +286,7 @@ def handle_send_result(err: str | None, success_msg: str = "",
     if err:
         writeln(red(err))
         from tep.input import confirm
-        confirm(_("Press Enter"))
+        confirm(_("Press any key"))
     else:
         if on_success:
             on_success()

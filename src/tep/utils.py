@@ -109,12 +109,32 @@ def sanitize(text: str) -> str:
     return _UNSAFE_RE.sub(' ', text)
 
 
+def _ellipsis() -> str:
+    from tep.terminal import supports_utf8
+    return "…" if supports_utf8() else "..."
+
+
 def truncate(text: str, width: int) -> str:
     if len(text) <= width:
         return text
     if width <= 1:
         return text[:width]
-    return text[: width - 1] + "…"
+    e = _ellipsis()
+    return text[: width - len(e)] + e
+
+
+def truncate_word(text: str, width: int) -> str:
+    """Truncate text at word boundary to fit within width."""
+    if len(text) <= width:
+        return text
+    if width <= 1:
+        return text[:width]
+    e = _ellipsis()
+    # Find last space within limit
+    cut = text.rfind(" ", 0, width - len(e) + 1)
+    if cut > 0:
+        return text[:cut] + e
+    return text[: width - len(e)] + e
 
 
 def message_eml_filename(uid: str, subject: str) -> str:
@@ -227,6 +247,14 @@ def red(text: str) -> str:
 
 def cyan(text: str) -> str:
     return _wrap("36", text)
+
+
+def blue(text: str) -> str:
+    return _wrap("34", text)
+
+
+def white(text: str) -> str:
+    return _wrap("97", text)
 
 
 def render_markdown(text: str) -> str:

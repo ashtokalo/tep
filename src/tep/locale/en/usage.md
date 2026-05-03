@@ -1,4 +1,6 @@
-tep {version} — TUI email client
+╭───────╮  Tekstovaya elektronnaya pochta
+│╲_____╱│
+╰───────╯  version {version}
 
 Interactive mode (paths start with /):
   tep                        launch TUI

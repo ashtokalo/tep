@@ -51,7 +51,7 @@ class AccountsScreen(Screen):
                 "error": self.connection_errors.get(aid),
             })
         # Settings
-        items.append({"type": "settings", "name": _("settings")})
+        items.append({"type": "settings", "name": _("Settings")})
         return items
 
     def _load_unseen(self):
@@ -74,6 +74,9 @@ class AccountsScreen(Screen):
         self._loaded = True
         self._items = self._build_items()
         page_items, self.total_pages = paginate(self._items, self.page)
+
+        from tep.display import render_header
+        render_header()
 
         rows = []
         for item in page_items:

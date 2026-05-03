@@ -21,8 +21,8 @@ class GpgKeyScreen(Screen):
         self._acc = config.get_account(account_id) or {}
 
     def get_breadcrumb(self):
-        return [_("settings"), _("accounts"),
-                self._acc.get("name", "?"), _("security"), _("GPG key")]
+        return [_("Settings"), _("Account management"),
+                self._acc.get("name", "?"), _("Security"), _("GPG key")]
 
     def render(self):
         current_key = self._acc.get("gpg_key", "")
@@ -143,7 +143,7 @@ class GpgKeyScreen(Screen):
                 return ScreenResult.none()
             if passphrase != passphrase2:
                 writeln(red(_("Passwords do not match.")))
-                confirm(_("Press Enter"))
+                confirm(_("Press any key"))
                 return ScreenResult.none()
 
         writeln(_("Generating GPG key..."))
@@ -304,7 +304,7 @@ class GpgKeyScreen(Screen):
             writeln(dim(_("For keys.openpgp.org check your email to confirm.")))
         else:
             writeln(red(_("Error: {error}").format(error=msg[:200])))
-        confirm(_("Press Enter to continue"))
+        confirm(_("Press any key"))
         return ScreenResult.none()
 
     def _check_keyserver(self) -> ScreenResult:
@@ -323,7 +323,7 @@ class GpgKeyScreen(Screen):
             writeln(yellow(_("Key not found on server.")))
         if msg:
             writeln(dim(msg[:300]))
-        confirm(_("Press Enter to continue"))
+        confirm(_("Press any key"))
         return ScreenResult.none()
 
     def _manual_input(self) -> ScreenResult:

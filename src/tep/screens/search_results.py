@@ -107,7 +107,7 @@ class SearchResultsScreen(Screen):
                 self.page = max(0, self.total_pages - 1)
 
     def get_breadcrumb(self) -> list[str]:
-        label = "search" if self.imap_only else "grep"
+        label = "Search" if self.imap_only else "Grep"
         crumb = f'{label}: {self.query}'
         if self.parent_messages is not None:
             crumb += ' ' + _("(from {count})").format(count=len(self.parent_messages))

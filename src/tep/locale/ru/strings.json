@@ -506,6 +506,7 @@
   "View ({tool})": "Просмотреть ({tool})",
   "View cache statistics": "Статистика кеша",
   "Write error: {error}": "Ошибка записи: {error}",
+  "version": "версия",
   "account": "аккаунт",
   "accounts": "аккаунты",
   "alias:cd": "перейти",

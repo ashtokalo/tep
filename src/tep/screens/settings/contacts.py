@@ -16,7 +16,7 @@ class ContactsScreen(Screen):
         self._contacts: list[tuple[str, str]] = []
 
     def get_breadcrumb(self):
-        return [_("settings"), _("contacts")]
+        return [_("Settings"), _("Contacts")]
 
     def _load(self):
         if self.cache:

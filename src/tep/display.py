@@ -50,26 +50,32 @@ def screen_active() -> bool:
 PAGE_SIZE = 10  # items 0-9
 
 
+_SPINNER_UTF8 = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+_SPINNER_ASCII = r'\|/-'
+
+
 def render_breadcrumb(parts: list[str], page: int = 0, total_pages: int = 0,
                       loading_pct: int = 0):
-    """Print the breadcrumb prompt line. Always direct to stdout (interactive).
-    loading_pct: 0 = idle, 1-100 = screen-specific progress."""
+    """Print the breadcrumb + hint line. Always direct to stdout (interactive).
+    loading_pct: kept for API compatibility."""
+    import time
     from tep.bg_fetch import instance as bg
     queue = bg.pending_count() if bg else 0
 
-    if queue > 0 and loading_pct > 0:
-        indicator = yellow(f"[{queue}|{loading_pct}%]")
-    elif queue > 0:
-        indicator = yellow(f"[{queue}]")
-    elif loading_pct > 0:
-        indicator = yellow(f"[{loading_pct}%]")
-    else:
-        indicator = dim("[]")
     path = "/" + "/".join(parts) if parts else "/"
     if total_pages > 1:
         path += "  " + _("p. {current} of {total}").format(current=page + 1, total=total_pages)
-    prompt = f"{indicator} {bold(path)} {bold(cyan('?'))} "
-    sys.stdout.write(prompt)
+
+    if queue > 0:
+        from tep.terminal import supports_utf8
+        spinner = _SPINNER_UTF8 if supports_utf8() else _SPINNER_ASCII
+        frame = spinner[int(time.time()) % len(spinner)]
+        prompt = f"{yellow(frame)} {yellow(str(queue))} {bold(path)} {bold(cyan('?'))}"
+    else:
+        prompt = f"{bold(path)} {bold(cyan('?'))}"
+
+    hint = f" {dim(_hint_text)}" if _hint_text else ""
+    sys.stdout.write(f"\033[K\r\n{prompt}{hint} ")
     sys.stdout.flush()
 
 
@@ -96,6 +102,38 @@ def paginate(items: list, page: int) -> tuple[list, int]:
     page = max(0, min(page, total_pages - 1))
     start = page * PAGE_SIZE
     return items[start : start + PAGE_SIZE], total_pages
+
+
+def render_header():
+    """Render application header with envelope icon and title."""
+    import os, sys as _sys
+    from tep import __version__
+
+    tep_path = os.path.abspath(_sys.argv[0]) if _sys.argv else "tep"
+    info = f"{dim(_('version'))} {dim(__version__)}, {dim(tep_path)}"
+
+    # Envelope: white background, blue frame, red flap
+    from tep.terminal import supports_utf8
+    from tep.utils import _no_color
+    # \033[47m = white bg, \033[34m = blue fg, \033[31m = red fg, \033[0m = reset
+    B = "\033[34;47m"  # blue on white
+    R = "\033[31;47m"  # red on white
+    E = "\033[0m"      # reset
+
+    if _no_color:
+        B = R = E = ""
+
+    if supports_utf8():
+        title = "Текстовая электронная почта"
+        _out(f"{B}╭───────╮{E}  {bold(title)}\033[K\r\n")
+        _out(f"{B}│{R}╲_____╱{B}│{E}\033[K\r\n")
+        _out(f"{B}╰───────╯{E}  {info}\033[K\r\n")
+    else:
+        title = "Tekstovaya elektronnaya pochta"
+        _out(f"{B}+-------+{E}  {bold(title)}\033[K\r\n")
+        _out(f"{B}|{R}\\_____/{B}|{E}\033[K\r\n")
+        _out(f"{B}+-------+{E}  {info}\033[K\r\n")
+    _out("\033[K\r\n")
 
 
 def render_list_items(items: list[str], start_index: int = 0):
@@ -127,12 +165,18 @@ def render_status(text: str):
         _screen_buf = []  # restart fresh buffer for actual content
 
 
+_hint_text: str = ""
+
+
 def render_hint(text: str, loading: str = ""):
-    """Render hint line left-aligned in dim, with a blank line above.
-    loading parameter kept for API compatibility but indicator is now
-    in the breadcrumb prompt."""
-    _out("\033[K\r\n")  # blank line separator
-    _out(dim(text) + "\033[K\r\n")
+    """In screen mode: save hint for breadcrumb line.
+    Outside screen mode (compose preview etc.): render directly."""
+    global _hint_text
+    _hint_text = text
+    if _screen_buf is None:
+        # Not in buffered screen mode — render inline
+        sys.stdout.write(f"\r\n{dim(text)}\033[K\r\n")
+        sys.stdout.flush()
 
 
 def format_message_row(
@@ -193,7 +237,9 @@ def format_message_row(
         line2 = f"  {date_s}  {sender_display}{extra_parts}"
 
     if preview:
-        preview_s = truncate(sanitize(preview), width - 5)
+        from tep.utils import truncate_word
+        margin = 20 if width > 80 else 10
+        preview_s = truncate_word(sanitize(preview), width - margin)
         return line1, line2, preview_s
     return line1, line2
 
