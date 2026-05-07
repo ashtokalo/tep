@@ -35,6 +35,7 @@ Command line (# — IMAP UID; path always starts with /):
   tep contacts-export           export address book (json/vcard)
   tep contacts-import file      import address book (json/vcard)
   tep contacts-search "query"   search address book
+  tep preview file.pdf          preview file as text (pdf/docx/xlsx/html/eml/ics/...)
 
 Global options:
   -f, --format json|text    output format (default json)

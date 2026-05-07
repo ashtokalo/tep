@@ -1,4 +1,4 @@
-"""Scrollable text viewer for converted attachments."""
+"""Scrollable text viewer with vertical and horizontal scroll."""
 
 from tep.display import render_hint, writeln
 from tep.i18n import _
@@ -7,69 +7,84 @@ from tep.utils import dim, get_terminal_height, get_terminal_width
 
 
 class TextViewScreen(Screen):
-    """Scrollable text viewer for converted attachments."""
+    """Scrollable text viewer with horizontal scroll support.
+
+    Line scroll: scroll_down/up (1 line), scroll_right/left (1 col).
+    Page scroll: page_down/up (screen height), page_right/left (half width).
+    """
 
     def __init__(self, title: str, text: str, parent_crumbs: list[str]):
         self._title = title
         self._lines = text.splitlines()
         self._crumbs = parent_crumbs
-        self._scroll_offset = 0
+        self._scroll_y = 0
+        self._scroll_x = 0
         self.page = 0
         self.total_pages = 0
 
     def get_breadcrumb(self) -> list[str]:
         return self._crumbs + [self._title]
 
-    @staticmethod
-    def _screen_lines(text: str, width: int) -> int:
-        import re
-        clean = re.sub(r"\033\[[0-9;]*m", "", text)
-        if not clean:
-            return 1
-        return max(1, (len(clean) + width - 1) // width)
-
-    def _visible_line_count(self) -> int:
-        term_height = get_terminal_height() - 3
-        term_width = get_terminal_width()
-        screen_rows = 0
-        count = 0
-        for i in range(self._scroll_offset, len(self._lines)):
-            rows = self._screen_lines(self._lines[i], term_width)
-            if screen_rows + rows > term_height:
-                break
-            screen_rows += rows
-            count += 1
-        return max(count, 1)
+    def _visible_rows(self) -> int:
+        return max(1, get_terminal_height() - 3)
 
     def render(self):
-        term_height = get_terminal_height() - 3
-        term_width = get_terminal_width()
-        screen_rows = 0
+        rows = self._visible_rows()
+        width = get_terminal_width()
+
         lines_shown = 0
-        for i in range(self._scroll_offset, len(self._lines)):
+        for i in range(self._scroll_y, min(self._scroll_y + rows, len(self._lines))):
             line = self._lines[i]
-            rows = self._screen_lines(line, term_width)
-            if screen_rows + rows > term_height:
-                break
+            if self._scroll_x > 0:
+                line = line[self._scroll_x:]
+            if len(line) > width - 1:
+                line = line[:width - 1] + ">"
             writeln(line)
-            screen_rows += rows
             lines_shown += 1
-        remaining = len(self._lines) - self._scroll_offset - lines_shown
+
+        remaining = len(self._lines) - self._scroll_y - lines_shown
         if remaining > 0:
-            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(count=remaining)))
+            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(
+                count=remaining)))
         render_hint(self.get_hint())
 
     def handle_key(self, key: str) -> ScreenResult:
         return ScreenResult.none()
 
+    # --- Line-by-line scroll (j/k, arrows) ---
+
     def scroll_down(self):
-        count = self._visible_line_count()
-        if self._scroll_offset + count < len(self._lines):
-            self._scroll_offset += count
+        if self._scroll_y < len(self._lines) - 1:
+            self._scroll_y += 1
 
     def scroll_up(self):
-        count = self._visible_line_count()
-        self._scroll_offset = max(0, self._scroll_offset - count)
+        if self._scroll_y > 0:
+            self._scroll_y -= 1
+
+    def scroll_right(self):
+        self._scroll_x += 1
+
+    def scroll_left(self):
+        if self._scroll_x > 0:
+            self._scroll_x -= 1
+
+    # --- Page scroll (PgDn/PgUp, Ctrl+j/k, Ctrl+arrows) ---
+
+    def page_down(self):
+        rows = self._visible_rows()
+        self._scroll_y = min(self._scroll_y + rows,
+                             max(0, len(self._lines) - 1))
+
+    def page_up(self):
+        rows = self._visible_rows()
+        self._scroll_y = max(0, self._scroll_y - rows)
+
+    def page_right(self):
+        self._scroll_x += get_terminal_width() // 2
+
+    def page_left(self):
+        half = get_terminal_width() // 2
+        self._scroll_x = max(0, self._scroll_x - half)
 
     def get_hint(self) -> str:
         return _("q:back h:help")

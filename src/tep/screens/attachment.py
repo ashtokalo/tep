@@ -35,8 +35,15 @@ class AttachmentScreen(Screen):
                 "text/plain": _("text"),
                 "text/markdown": "markdown",
             }
+            from tep.mime_handler import _OFFICE_TYPES
             if ct.startswith("image/"):
                 tool = "ascii-art"
+            elif ct in _OFFICE_TYPES:
+                tool = "libreoffice/pandoc"
+            elif ct in ("message/rfc822", "application/mbox"):
+                tool = "email"
+            elif ct == "text/calendar":
+                tool = "calendar"
             else:
                 tool = tools.get(ct, _("text"))
             self._actions.append((_("View ({tool})").format(tool=tool), "view"))
@@ -73,6 +80,8 @@ class AttachmentScreen(Screen):
         return ScreenResult.none()
 
     def _view(self) -> ScreenResult:
+        from tep.display import render_status
+        render_status(_("(loading...)"))
         text = convert_for_viewing(self.attachment)
         if text:
             from tep.screens.text_view import TextViewScreen

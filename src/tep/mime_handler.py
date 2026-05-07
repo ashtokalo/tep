@@ -413,6 +413,283 @@ def _convert_pdf_to_text(data: bytes) -> str | None:
     return None
 
 
+def _convert_ics_to_text(data: bytes) -> str | None:
+    """Convert iCalendar (.ics) data to readable text."""
+    from datetime import datetime
+
+    text = data.decode("utf-8", errors="replace")
+
+    # Unfold lines (RFC 5545: continuation lines start with space/tab)
+    text = text.replace("\r\n ", "").replace("\r\n\t", "")
+    text = text.replace("\n ", "").replace("\n\t", "")
+
+    events = []
+    current = {}
+    in_event = False
+
+    for line in text.splitlines():
+        line = line.strip()
+        if line == "BEGIN:VEVENT":
+            in_event = True
+            current = {}
+        elif line == "END:VEVENT":
+            in_event = False
+            if current:
+                events.append(current)
+        elif in_event and ":" in line:
+            # Handle properties with params: DTSTART;TZID=...:value
+            key, _, value = line.partition(":")
+            key = key.split(";")[0]  # strip parameters
+            current[key] = value
+
+    if not events:
+        # Not a calendar or no events — show raw
+        return text
+
+    def _fmt_dt(val: str) -> str:
+        for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H%M%S", "%Y%m%d"):
+            try:
+                dt = datetime.strptime(val, fmt)
+                if "T" in val:
+                    return dt.strftime("%Y-%m-%d %H:%M")
+                return dt.strftime("%Y-%m-%d")
+            except ValueError:
+                continue
+        return val
+
+    from tep.i18n import _
+    parts = []
+    for ev in events:
+        lines = []
+        if ev.get("SUMMARY"):
+            lines.append(f"{_('Subject:')} {ev['SUMMARY']}")
+        if ev.get("DTSTART"):
+            start = _fmt_dt(ev["DTSTART"])
+            end = _fmt_dt(ev.get("DTEND", ""))
+            if end and end != start:
+                lines.append(f"{_('Date:')} {start} — {end}")
+            else:
+                lines.append(f"{_('Date:')} {start}")
+        if ev.get("LOCATION"):
+            loc = ev["LOCATION"].replace("\\,", ",").replace("\\n", ", ")
+            lines.append(f"Location: {loc}")
+        if ev.get("ORGANIZER"):
+            org = ev["ORGANIZER"]
+            if org.lower().startswith("mailto:"):
+                org = org[7:]
+            lines.append(f"Organizer: {org}")
+        if ev.get("ATTENDEE"):
+            att = ev["ATTENDEE"]
+            if att.lower().startswith("mailto:"):
+                att = att[7:]
+            lines.append(f"Attendee: {att}")
+        if ev.get("STATUS"):
+            lines.append(f"Status: {ev['STATUS']}")
+        if ev.get("URL"):
+            lines.append(f"URL: {ev['URL']}")
+        if ev.get("DESCRIPTION"):
+            desc = ev["DESCRIPTION"].replace("\\n", "\n").replace("\\,", ",")
+            lines.append("")
+            lines.append(desc)
+        parts.append("\n".join(lines))
+
+    separator = "\n" + "─" * 40 + "\n\n"
+    return separator.join(parts)
+
+
+def _convert_email_to_text(data: bytes) -> str | None:
+    """Convert .eml/.mbox data to readable text with headers and body."""
+    import email
+    import mailbox
+    import io
+    from tep.utils import collapse_blank_lines
+
+    messages = []
+
+    # Try mbox first (multiple messages)
+    try:
+        mbox = mailbox.mbox(io.BytesIO(data))  # type: ignore[arg-type]
+        # mbox needs a file path, use temp file
+    except Exception:
+        pass
+
+    # mbox requires a real file
+    raw = data.decode("utf-8", errors="replace")
+    if raw.startswith("From "):
+        try:
+            tmp = None
+            with tempfile.NamedTemporaryFile(suffix=".mbox", delete=False) as f:
+                f.write(data)
+                tmp = f.name
+            mbox = mailbox.mbox(tmp)
+            for msg in mbox:
+                messages.append(msg)
+            os.unlink(tmp)
+        except Exception:
+            if tmp:
+                os.unlink(tmp)
+
+    # Single message (eml)
+    if not messages:
+        try:
+            msg = email.message_from_bytes(data)
+            messages.append(msg)
+        except Exception:
+            return None
+
+    if not messages:
+        return None
+
+    parts = []
+    for msg in messages:
+        parsed = parse_message(msg)
+        lines = []
+        if parsed.from_addr:
+            lines.append(f"From: {parsed.from_addr}")
+        if parsed.to_addr:
+            lines.append(f"To: {parsed.to_addr}")
+        if parsed.cc_addr:
+            lines.append(f"Cc: {parsed.cc_addr}")
+        if parsed.date:
+            lines.append(f"Date: {parsed.date}")
+        if parsed.subject:
+            lines.append(f"Subject: {parsed.subject}")
+        if parsed.attachments:
+            names = ", ".join(a.filename for a in parsed.attachments)
+            lines.append(f"Attachments: {names}")
+        lines.append("")
+        if parsed.text_body:
+            lines.append(parsed.text_body)
+        parts.append("\n".join(lines))
+
+    separator = "\n" + "─" * 40 + "\n\n"
+    return separator.join(parts)
+
+
+def _format_csv_table(text: str) -> str:
+    """Format CSV text as aligned table with column separators."""
+    import csv
+    import io
+
+    reader = csv.reader(io.StringIO(text))
+    rows = []
+    for row in reader:
+        # Strip whitespace, replace newlines within cells
+        rows.append([cell.replace("\n", " ").strip() for cell in row])
+
+    if not rows:
+        return text
+
+    # Normalize row lengths
+    col_count = max((len(r) for r in rows), default=0)
+    for row in rows:
+        row.extend([""] * (col_count - len(row)))
+
+    # Find columns that have at least one non-empty cell
+    keep = [any(row[i] for row in rows) for i in range(col_count)]
+    rows = [[cell for i, cell in enumerate(row) if keep[i]] for row in rows]
+    col_count = sum(keep)
+
+    if col_count == 0:
+        return text
+
+    # Calculate column widths
+    widths = [0] * col_count
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    # Build formatted lines, skip fully empty rows
+    lines = []
+    for row in rows:
+        if not any(cell for cell in row):
+            continue
+        parts = []
+        for i, cell in enumerate(row):
+            w = widths[i]
+            parts.append(cell[:w].ljust(w))
+        lines.append(" │ ".join(parts).rstrip())
+
+    return "\n".join(lines)
+
+
+_OFFICE_TYPES = {
+    "application/msword",                                                    # .doc
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # .docx
+    "application/vnd.ms-excel",                                              # .xls
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",     # .xlsx
+    "application/vnd.ms-powerpoint",                                         # .ppt
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",  # .pptx
+    "application/vnd.oasis.opendocument.text",                               # .odt
+    "application/vnd.oasis.opendocument.spreadsheet",                        # .ods
+    "application/vnd.oasis.opendocument.presentation",                       # .odp
+}
+
+
+def _can_view_office() -> bool:
+    return _tool_available("libreoffice") or _tool_available("pandoc")
+
+
+def _convert_office_to_text(data: bytes, filename: str) -> str | None:
+    """Convert office document to text using system tools."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "docx"
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as f:
+            f.write(data)
+            tmp = f.name
+
+        # pandoc: works well with docx, odt
+        if _tool_available("pandoc") and ext in ("docx", "odt"):
+            result = subprocess.run(
+                ["pandoc", "-t", "plain", "--wrap=auto", tmp],
+                capture_output=True, timeout=30,
+            )
+            if result.returncode == 0 and result.stdout:
+                return result.stdout.decode("utf-8", errors="replace")
+
+        # libreoffice: universal fallback for all office formats
+        # Use isolated user profile to avoid conflicts with running instance
+        if _tool_available("libreoffice"):
+            # Spreadsheets → csv, everything else → txt
+            spreadsheet_exts = ("xls", "xlsx", "ods", "csv")
+            if ext in spreadsheet_exts:
+                lo_filter = "csv"
+                out_ext = "csv"
+            else:
+                lo_filter = "txt:Text"
+                out_ext = "txt"
+            tmpdir = tempfile.mkdtemp()
+            try:
+                profile = tempfile.mkdtemp()
+                result = subprocess.run(
+                    ["libreoffice", "--headless", "--norestore",
+                     f"-env:UserInstallation=file://{profile}",
+                     "--convert-to", lo_filter,
+                     "--outdir", tmpdir, tmp],
+                    capture_output=True, timeout=60,
+                )
+                if result.returncode == 0:
+                    out_name = os.path.basename(tmp).rsplit(".", 1)[0] + f".{out_ext}"
+                    out_path = os.path.join(tmpdir, out_name)
+                    if os.path.isfile(out_path):
+                        with open(out_path, "r", encoding="utf-8", errors="replace") as f:
+                            text = f.read()
+                        if ext in spreadsheet_exts:
+                            return _format_csv_table(text)
+                        return text
+            finally:
+                import shutil
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                shutil.rmtree(profile, ignore_errors=True)
+    except Exception:
+        pass
+    finally:
+        if tmp:
+            os.unlink(tmp)
+    return None
+
+
 def _can_view_image() -> bool:
     """Check if we can convert images to ASCII art."""
     if _tool_available("chafa"):
@@ -534,6 +811,19 @@ def _effective_type(content_type: str, filename: str) -> str:
         "webp": "image/webp",
         "svg": "image/svg+xml",
         "ico": "image/x-icon",
+        "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt": "application/vnd.ms-powerpoint",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt": "application/vnd.oasis.opendocument.text",
+        "ods": "application/vnd.oasis.opendocument.spreadsheet",
+        "odp": "application/vnd.oasis.opendocument.presentation",
+        "eml": "message/rfc822",
+        "mbox": "application/mbox",
+        "ics": "text/calendar",
+        "ical": "text/calendar",
     }
     return ext_map.get(ext, ct)
 
@@ -545,8 +835,13 @@ def can_view(content_type: str, filename: str = "") -> bool:
         return True
     if ct == "application/pdf":
         return _tool_available("pdftotext") or _tool_available("mutool")
-    if ct in ("text/csv", "text/plain", "text/xml", "text/markdown", "application/json"):
+    if ct in ("text/csv", "text/plain", "text/xml", "application/xml",
+              "text/markdown", "application/json", "text/calendar"):
         return True
+    if ct in ("message/rfc822", "application/mbox"):
+        return True
+    if ct in _OFFICE_TYPES:
+        return _can_view_office()
     if ct.startswith("image/"):
         return _can_view_image()
     return False
@@ -565,8 +860,18 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
         except Exception:
             return None
 
+    if ct in ("message/rfc822", "application/mbox"):
+        return _convert_email_to_text(attachment.data)
+
+    if ct == "text/calendar":
+        return _convert_ics_to_text(attachment.data)
+
     if ct == "application/pdf":
         text = _convert_pdf_to_text(attachment.data)
+        return collapse_blank_lines(text) if text else None
+
+    if ct in _OFFICE_TYPES:
+        text = _convert_office_to_text(attachment.data, attachment.filename)
         return collapse_blank_lines(text) if text else None
 
     if ct == "application/json":
@@ -579,7 +884,7 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
             # Invalid JSON — show raw
             return attachment.data.decode("utf-8", errors="replace")
 
-    if ct == "text/xml":
+    if ct in ("text/xml", "application/xml"):
         try:
             import xml.dom.minidom
             text = attachment.data.decode("utf-8", errors="replace")
@@ -589,7 +894,14 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
             # Invalid XML — show raw
             return attachment.data.decode("utf-8", errors="replace")
 
-    if ct in ("text/plain", "text/csv", "text/markdown"):
+    if ct == "text/csv":
+        try:
+            text = attachment.data.decode("utf-8", errors="replace")
+            return _format_csv_table(text)
+        except Exception:
+            return None
+
+    if ct in ("text/plain", "text/markdown"):
         try:
             return collapse_blank_lines(
                 attachment.data.decode("utf-8", errors="replace"))
@@ -600,6 +912,22 @@ def convert_for_viewing(attachment: Attachment) -> str | None:
         return _image_to_ascii(attachment.data)
 
     return None
+
+
+def preview_file(path: str) -> str | None:
+    """Convert a local file to text for preview. Returns text or None."""
+    import mimetypes
+    from tep.utils import collapse_blank_lines
+
+    filename = os.path.basename(path)
+    ct, _enc = mimetypes.guess_type(filename)
+    ct = _effective_type(ct or "", filename)
+
+    with open(path, "rb") as f:
+        data = f.read()
+
+    att = Attachment(filename=filename, content_type=ct, data=data, size=len(data))
+    return convert_for_viewing(att)
 
 
 def save_attachment(attachment: Attachment, path: str) -> str | None:

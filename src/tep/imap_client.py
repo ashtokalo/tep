@@ -861,75 +861,133 @@ class ImapClient:
     def fetch_extra_info(self, folder_name: str, uids: list[bytes],
                          with_preview: bool = False) -> dict[str, dict]:
         """Fetch extra info for UIDs. Returns {uid: {"preview": str, "has_attachments": bool, "high_priority": bool}}.
-        Uses batch BODYSTRUCTURE + priority headers."""
+        Uses single batch FETCH for BODYSTRUCTURE + priority headers."""
         if not uids:
             return {}
         self.select_folder(folder_name)
         result = {}
+        bs_by_uid = {}  # uid_str → bodystructure raw string
 
-        for uid in uids:
-            uid_str = uid.decode() if isinstance(uid, bytes) else uid
-            info = {"preview": "", "has_attachments": False, "high_priority": False}
-            try:
-                fetch_arg = ("(BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
-                             "(X-PRIORITY IMPORTANCE PRIORITY)])")
-                status, data = self._conn.uid("fetch", uid, fetch_arg)
-                if status == "OK" and data:
-                    bs_raw = ""
-                    headers_raw = b""
-                    for item in data:
-                        if isinstance(item, tuple):
-                            meta = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
-                            bs_raw += meta
-                            if len(item) >= 2 and isinstance(item[1], bytes):
-                                headers_raw += item[1]
-                        elif isinstance(item, bytes):
-                            bs_raw += item.decode("utf-8", errors="replace")
+        # Batch fetch BODYSTRUCTURE + priority headers in one command
+        uid_set = b",".join(u if isinstance(u, bytes) else u.encode()
+                            for u in uids)
+        fetch_arg = ("(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
+                     "(X-PRIORITY IMPORTANCE PRIORITY)])")
+        try:
+            status, data = self._conn.uid("fetch", uid_set, fetch_arg)
+        except Exception as e:
+            logger.debug("Batch extra info fetch failed: %s", e)
+            data = None
+            status = "NO"
 
-                    info["has_attachments"] = _has_attachments(bs_raw)
+        # Parse batch response — multiple UIDs in one response
+        uid_re = re.compile(rb'UID (\d+)')
+        if status == "OK" and data:
+            current_uid = None
+            bs_raw = ""
+            headers_raw = b""
 
-                    if headers_raw.strip():
-                        try:
-                            hmsg = email.message_from_bytes(headers_raw)
-                            if _is_high_priority(hmsg):
-                                info["high_priority"] = True
-                        except Exception:
-                            pass
+            def _flush():
+                if current_uid is None:
+                    return
+                info = {"preview": "", "has_attachments": False,
+                        "high_priority": False}
+                info["has_attachments"] = _has_attachments(bs_raw)
+                if headers_raw.strip():
+                    try:
+                        hmsg = email.message_from_bytes(headers_raw)
+                        if _is_high_priority(hmsg):
+                            info["high_priority"] = True
+                    except Exception:
+                        pass
+                result[current_uid] = info
+                bs_by_uid[current_uid] = bs_raw
 
-                    if with_preview:
-                        part_num, charset, transfer_enc, content_type = _find_text_part(bs_raw)
-                        if part_num:
-                            preview = self._fetch_part_preview(uid, part_num, charset, transfer_enc, content_type)
+            for item in data:
+                if isinstance(item, tuple):
+                    meta = item[0]
+                    meta_str = meta.decode("utf-8", errors="replace") if isinstance(meta, bytes) else str(meta)
+                    m = uid_re.search(meta if isinstance(meta, bytes) else meta.encode())
+                    if m:
+                        _flush()
+                        current_uid = m.group(1).decode()
+                        bs_raw = meta_str
+                        headers_raw = b""
+                    else:
+                        bs_raw += meta_str
+                    if len(item) >= 2 and isinstance(item[1], bytes):
+                        headers_raw += item[1]
+                elif isinstance(item, bytes):
+                    bs_raw += item.decode("utf-8", errors="replace")
+            _flush()
+
+        # Ensure all requested UIDs have entries
+        for u in uids:
+            uid_str = u.decode() if isinstance(u, bytes) else u
+            if uid_str not in result:
+                result[uid_str] = {"preview": "", "has_attachments": False,
+                                   "high_priority": False}
+
+        # Batch preview: group UIDs by text part number, one FETCH per group
+        if with_preview:
+            # Map part_num → [(uid_bytes, uid_str, charset, transfer_enc, ct)]
+            by_part: dict[str, list] = {}
+            for uid in uids:
+                uid_str = uid.decode() if isinstance(uid, bytes) else uid
+                bs = bs_by_uid.get(uid_str, "")
+                if not bs:
+                    continue
+                try:
+                    part_num, charset, transfer_enc, ct = _find_text_part(bs)
+                    if part_num:
+                        by_part.setdefault(part_num, []).append(
+                            (uid, uid_str, charset, transfer_enc, ct))
+                except Exception:
+                    pass
+
+            for part_num, entries in by_part.items():
+                uid_set = b",".join(
+                    e[0] if isinstance(e[0], bytes) else e[0].encode()
+                    for e in entries)
+                try:
+                    st, d = self._conn.uid(
+                        "fetch", uid_set,
+                        f"(UID BODY.PEEK[{part_num}])")
+                    if st != "OK" or not d:
+                        continue
+                    # Parse batch: extract uid → raw_body
+                    bodies = self._parse_batch_bodies(d)
+                    for _uid, uid_str, charset, transfer_enc, ct in entries:
+                        raw = bodies.get(uid_str, b"")
+                        if raw:
+                            preview = self._decode_preview(
+                                raw, charset, transfer_enc, ct)
                             if preview:
-                                info["preview"] = preview
-            except Exception as e:
-                logger.debug("Extra info failed for uid %s: %s", uid, e)
-            result[uid_str] = info
+                                result[uid_str]["preview"] = preview
+                except Exception as e:
+                    logger.debug("Batch preview fetch failed: %s", e)
+
         return result
 
-    def _fetch_part_preview(self, uid: bytes, part_num: str,
-                            charset: str, transfer_enc: str,
-                            content_type: str) -> str:
-        """Fetch and decode a specific MIME part for preview."""
+    @staticmethod
+    def _parse_batch_bodies(data) -> dict[str, bytes]:
+        """Parse batch FETCH response into {uid_str: raw_body}."""
+        uid_re = re.compile(rb'UID (\d+)')
+        bodies: dict[str, bytes] = {}
+        for item in data:
+            if isinstance(item, tuple) and len(item) >= 2:
+                meta = item[0] if isinstance(item[0], bytes) else item[0].encode()
+                m = uid_re.search(meta)
+                if m and isinstance(item[1], bytes):
+                    bodies[m.group(1).decode()] = item[1]
+        return bodies
+
+    @staticmethod
+    def _decode_preview(raw_body: bytes, charset: str,
+                        transfer_enc: str, content_type: str) -> str:
+        """Decode raw MIME part into preview text."""
         import base64
         import quopri
-
-        status, data = self._conn.uid(
-            "fetch", uid, f"(BODY.PEEK[{part_num}])"
-        )
-        if status != "OK" or not data:
-            return ""
-
-        raw_body = b""
-        for item in data:
-            if isinstance(item, tuple) and len(item) == 2:
-                raw_body = item[1] if isinstance(item[1], bytes) else b""
-                break
-
-        if not raw_body:
-            return ""
-
-        # Step 3: decode transfer encoding
         try:
             if transfer_enc == "base64":
                 raw_body = base64.b64decode(raw_body, validate=False)
@@ -937,21 +995,14 @@ class ImapClient:
                 raw_body = quopri.decodestring(raw_body)
         except Exception:
             pass
-
-        # Step 4: decode charset
         from tep.services.encoding import decode_bytes
         text = decode_bytes(raw_body, charset)
         if not text:
             return ""
-
-        # Convert HTML to text using the same converter as full message view
         if content_type == "text/html":
             from tep.mime_handler import convert_html_to_text
             text = convert_html_to_text(text)
-
-        # Clean up markdown/text artifacts from html2text conversion
         text = _clean_preview(text)
-
         return " ".join(text.split())[:200]
 
     def get_message_count(self, folder_name: str) -> int:

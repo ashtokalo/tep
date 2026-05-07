@@ -35,6 +35,7 @@
   tep contacts-export           экспорт адресной книги (json/vcard)
   tep contacts-import file      импорт адресной книги (json/vcard)
   tep contacts-search "запрос"  поиск по адресной книге
+  tep preview file.pdf          предпросмотр файла (pdf/docx/xlsx/html/eml/ics/...)
 
 Глобальные опции:
   -f, --format json|text    формат вывода (по умолчанию json)

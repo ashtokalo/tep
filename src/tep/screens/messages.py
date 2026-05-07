@@ -196,52 +196,55 @@ class MessagesScreen(Screen):
             if addrs:
                 self.cache.add_contacts(addrs)
 
+        # Cancel stale extra/prefetch tasks from previous pages
+        from tep.bg_fetch import instance as bg
+        if bg:
+            bg.cancel_prefix(("extra", self.account_id))
+
         # Start background fetch for missing headers
         if missing_uids_b:
             client = self._get_client()
-            if client:
-                from tep.bg_fetch import instance as bg
-                if bg:
-                    key = ("page", self.account_id, self.folder_raw, self.page)
-                    if bg.is_pending(key):
-                        return  # already fetching this page
-                    self._bg_loading = True
-                    if uid_folders:
-                        bg.submit_imap(key, self.account_id,
-                                       self._fetch_page_multi_bg,
-                                       client, missing_uids_b, uid_folders,
-                                       urgent=True)
-                    else:
-                        bg.submit_imap(key, self.account_id,
-                                       self._fetch_page_bg, client,
-                                       missing_uids_b,
-                                       urgent=True)
+            if client and bg:
+                key = ("page", self.account_id, self.folder_raw, self.page)
+                if bg.is_pending(key):
+                    return  # already fetching this page
+                self._bg_loading = True
+                if uid_folders:
+                    bg.submit_imap(key, self.account_id,
+                                   self._fetch_page_multi_bg,
+                                   client, missing_uids_b, uid_folders,
+                                   urgent=True)
+                else:
+                    bg.submit_imap(key, self.account_id,
+                                   self._fetch_page_bg, client,
+                                   missing_uids_b,
+                                   urgent=True)
+        else:
+            # Page fully cached — start extra info in background
+            self._start_extra_info_fetch(page_uids_b)
 
-        # Prefetch next page (safe — imap_lock serializes access)
-        if (not missing_uids_b and self.config.prefetch
-                and not uid_folders and self.page + 1 < self.total_pages):
-            self._prefetch_next_page()
-
-    def _prefetch_next_page(self):
-        """Prefetch next page headers in background."""
-        next_start = (self.page + 1) * PAGE_SIZE
-        next_uids_b = self._all_uids[next_start:next_start + PAGE_SIZE]
-        if not next_uids_b:
-            return
-        next_uids_b = [u.encode() if isinstance(u, str) else u
-                       for u in next_uids_b]
+    def _start_extra_info_fetch(self, uids_b):
+        """Start background fetch for extra info (attachments, priority, preview)."""
         client = self._get_client()
         if not client:
             return
         from tep.bg_fetch import instance as bg
-        if bg:
-            nkey = ("page", self.account_id, self.folder_raw, self.page + 1)
-            if not bg.is_pending(nkey):
-                bg.submit_imap(nkey, self.account_id,
-                               self._fetch_page_bg, client, next_uids_b)
+        if not bg:
+            return
+        key = ("extra", self.account_id, self.folder_raw, self.page)
+        if bg.is_pending(key):
+            return
+        bg.submit_imap(key, self.account_id,
+                       self._fetch_extra_bg, client, uids_b)
+
+    def _fetch_extra_bg(self, client, uids_b):
+        """Background: fetch BODYSTRUCTURE, priority, preview."""
+        return client.fetch_extra_info(
+            self.folder_raw, uids_b,
+            with_preview=self.config.message_list_preview)
 
     def _fetch_page_multi_bg(self, client, missing_uids_b, uid_folders):
-        """Fetch headers from multiple folders (for linked messages)."""
+        """Fetch headers from multiple folders (fast — no extra info)."""
         by_folder: dict[str, list] = {}
         for uid_b in missing_uids_b:
             folder = uid_folders.get(uid_b, self.folder_raw)
@@ -249,30 +252,13 @@ class MessagesScreen(Screen):
         all_fetched = []
         for folder, fuids in by_folder.items():
             fetched = client.fetch_headers(folder, fuids)
-            extra = client.fetch_extra_info(
-                folder, fuids,
-                with_preview=self.config.message_list_preview)
-            for msg in fetched:
-                info = extra.get(msg.uid, {})
-                msg.has_attachments = info.get("has_attachments", False)
-                msg.preview = info.get("preview", "")
-                if info.get("high_priority"):
-                    msg.flagged = True
             all_fetched.extend(fetched)
         return all_fetched
 
     def _fetch_page_bg(self, client, missing_uids_b):
-        """Fetch missing headers in background thread.
-        fetch_headers now includes BODYSTRUCTURE (has_attachments + priority).
-        fetch_extra_info only needed for preview text."""
-        fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
-        if self.config.message_list_preview:
-            extra = client.fetch_extra_info(
-                self.folder_raw, missing_uids_b, with_preview=True)
-            for msg in fetched:
-                info = extra.get(msg.uid, {})
-                msg.preview = info.get("preview", "")
-        return fetched
+        """Fetch missing headers (fast — renders immediately).
+        Extra info (attachments, preview) fetched in a separate task."""
+        return client.fetch_headers(self.folder_raw, missing_uids_b)
 
     def on_bg_result(self, key, result, error) -> bool:
         """Handle completed background tasks."""
@@ -303,7 +289,6 @@ class MessagesScreen(Screen):
                 salt, enc = _crypto_params(self.config)
                 uid_folders = getattr(self, "_uid_folders", None)
                 if uid_folders:
-                    # Multi-folder: group messages by their real folder
                     by_folder: dict[str, list[dict]] = {}
                     for m in fetched:
                         uid_b = m.uid.encode() if isinstance(m.uid, str) else m.uid
@@ -327,12 +312,24 @@ class MessagesScreen(Screen):
                          "size": m.size, "preview": m.preview}
                         for m in fetched
                     ], salt=salt, encrypt=enc)
-                # Collect contacts
                 from tep.cache import extract_addresses
                 addrs = extract_addresses(*(m.sender for m in fetched))
                 if addrs:
                     self.cache.add_contacts(addrs)
-            # Force page re-load from cache (now complete)
+            # Start extra info fetch (attachments, priority, preview)
+            if fetched:
+                self._start_extra_info_fetch(
+                    [m.uid.encode() if isinstance(m.uid, str) else m.uid
+                     for m in fetched])
+            self._cached_page = -1
+            return True
+
+        if key[0] == "extra" and key[1] == self.account_id:
+            # Extra info arrived — update existing cache rows
+            extra = result  # dict {uid_str: {has_attachments, high_priority, preview}}
+            if self.cache and extra:
+                self.cache.update_extra_info(
+                    self.account_id, self.folder_raw, extra)
             self._cached_page = -1
             return True
 

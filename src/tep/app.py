@@ -17,6 +17,8 @@ from tep.display import (
 )
 from tep.imap_client import ImapClient
 from tep.input import (
+    KEY_CTRL_LEFT,
+    KEY_CTRL_RIGHT,
     KEY_DOWN,
     KEY_END,
     KEY_ESCAPE,
@@ -646,10 +648,14 @@ class App:
             cmd = "page_down"
         elif key == KEY_UP:
             cmd = "page_up"
-        elif key == KEY_PAGE_DOWN:
-            cmd = "page_jump_down"
-        elif key == KEY_PAGE_UP:
-            cmd = "page_jump_up"
+        elif key == KEY_PAGE_DOWN or key == "\x0a":
+            cmd = "page_jump_down"  # PgDn or Ctrl+J
+        elif key == KEY_PAGE_UP or key == "\x0b":
+            cmd = "page_jump_up"    # PgUp or Ctrl+K
+        elif key == KEY_CTRL_RIGHT:
+            cmd = "page_right"
+        elif key == KEY_CTRL_LEFT:
+            cmd = "page_left"
         elif key == KEY_RIGHT:
             cmd = "next"
         elif key == KEY_LEFT:
@@ -664,7 +670,7 @@ class App:
         if not cmd:
             return False
 
-        # Page down
+        # Scroll / page down (j, Down, Space)
         if cmd == "page_down":
             if hasattr(screen, "scroll_down"):
                 screen.scroll_down()
@@ -675,7 +681,7 @@ class App:
                     return True
             return False
 
-        # Page up
+        # Scroll / page up (k, Up)
         if cmd == "page_up":
             if hasattr(screen, "scroll_up"):
                 screen.scroll_up()
@@ -686,25 +692,37 @@ class App:
                     return True
             return False
 
-        # Page jump down (PgDn — 10 pages at a time)
+        # Page jump down (PgDn)
         if cmd == "page_jump_down":
-            if hasattr(screen, "scroll_down"):
-                for _ in range(10):
-                    screen.scroll_down()
+            if hasattr(screen, "page_down"):
+                screen.page_down()
                 return True
             elif hasattr(screen, "page") and hasattr(screen, "total_pages"):
                 screen.page = min(screen.page + 10, screen.total_pages - 1)
                 return True
             return False
 
-        # Page jump up (PgUp — 10 pages at a time)
+        # Page jump up (PgUp)
         if cmd == "page_jump_up":
-            if hasattr(screen, "scroll_up"):
-                for _ in range(10):
-                    screen.scroll_up()
+            if hasattr(screen, "page_up"):
+                screen.page_up()
                 return True
             elif hasattr(screen, "page") and hasattr(screen, "total_pages"):
                 screen.page = max(screen.page - 10, 0)
+                return True
+            return False
+
+        # Page scroll right (Ctrl+Right)
+        if cmd == "page_right":
+            if hasattr(screen, "page_right"):
+                screen.page_right()
+                return True
+            return False
+
+        # Page scroll left (Ctrl+Left)
+        if cmd == "page_left":
+            if hasattr(screen, "page_left"):
+                screen.page_left()
                 return True
             return False
 
@@ -722,16 +740,22 @@ class App:
                 return True
             return False
 
-        # Next message
+        # Next message / scroll right
         if cmd == "next":
+            if hasattr(screen, "scroll_right"):
+                screen.scroll_right()
+                return True
             if isinstance(screen, ReaderScreen):
                 result = screen.go_next()
                 self._handle_result(result)
                 return True
             return False
 
-        # Prev message
+        # Prev message / scroll left
         if cmd == "prev":
+            if hasattr(screen, "scroll_left"):
+                screen.scroll_left()
+                return True
             if isinstance(screen, ReaderScreen):
                 result = screen.go_prev()
                 self._handle_result(result)
@@ -968,7 +992,8 @@ class App:
                                 self._refresh_spinner()
                         continue
 
-                    # Process bg results
+                    # Process bg results and drain notify pipe
+                    self.bg.drain_notify()
                     self._handle_bg_results()
 
                     # Check if it was just a bg wake-up, not a real keypress

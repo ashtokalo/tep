@@ -2,7 +2,7 @@
 
 All notable changes to tep are documented in this file.
 
-## [0.3.1] - 2026-05-03
+## [0.3.1] - 2026-05-07
 
 ### File path completion
 - **`path_completer`** — shared Tab-completion for file paths, used in all file
@@ -48,6 +48,60 @@ All notable changes to tep are documented in this file.
 - Renamed `help.md` → `help_screen.md` (base fallback).
 - **Simplified hint line**: all screens show only `q:back h:help` (or
   `q:quit h:help` on main screen). Detailed key listings moved to help files.
+
+### File preview (`tep preview`)
+- **`preview_file()`** in `mime_handler.py` — convert any local file to text.
+- **CLI command** `tep preview <file>` — preview PDF, DOCX, XLSX, HTML, JSON,
+  XML, EML, MBOX, ICS, images, CSV and plain text from the command line.
+- **Office documents** (doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp): pandoc for
+  docx/odt, LibreOffice headless for all others. Isolated user profile
+  (`-env:UserInstallation`) avoids conflicts with running LibreOffice.
+- **ICS (iCalendar)**: parses VEVENT fields (summary, date/time, location,
+  organizer, attendees, description, URL, status). Multiple events supported.
+- **EML/MBOX**: parses via `parse_message()`, shows headers + text body.
+  MBOX files show multiple messages with separator lines.
+- **CSV**: formatted as aligned table with `│` column separators, empty
+  columns/rows removed. Also applied to XLSX/XLS/ODS converted via LibreOffice.
+- **JSON**: pretty-printed with `indent=2`.
+- **XML**: pretty-printed via `xml.dom.minidom` (`application/xml` now
+  recognized alongside `text/xml`).
+- **TextViewScreen**: horizontal scroll support (←/→ by column, Ctrl+←/→ by
+  half-screen). Lines longer than terminal show `>` indicator. Vertical scroll
+  now line-by-line (j/k/↑/↓), page scroll via PgDn/PgUp/Ctrl+J/K.
+
+### UI improvements
+- **Application header** on main screen: envelope icon (box-drawing, colored
+  blue/red/white), title "Текстовая электронная почта" (Cyrillic on UTF-8,
+  Latin transliteration on ASCII), version and executable path.
+- **Command prompt**: `?` in browse mode, `❯`/`>` in command mode.
+- **Spinner**: Braille dots `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` on UTF-8, `\|/-` on ASCII.
+  Animates every second when background tasks are pending.
+- **Hint merged into breadcrumb line**: saves one screen line. Hint hidden
+  in command mode.
+- **Breadcrumb capitalization**: all breadcrumb segments now capitalized
+  (Settings, Account management, etc.).
+- **Preview truncation**: `truncate_word()` breaks at word boundary. Ellipsis
+  `…` on UTF-8, `...` on ASCII. Adaptive margins (20 for wide, 10 for narrow).
+- **`confirm()` prompts** changed from "Press Enter" to "Press any key" —
+  avoids accidentally entering command mode.
+- **Compose**: `render_status()` before `compose_interactive()` — compose
+  starts on a clean screen, consistent with reply/forward.
+- **Clean exit**: screen cleared (`\033[2J\033[H`) before `os._exit()`.
+
+### Attachment indicator fix
+- **`fetch_extra_info()` batched**: single IMAP FETCH for all UIDs instead of
+  one per UID. Preview fetches grouped by MIME part number (typically 1–2
+  requests instead of 10).
+- **Two-phase loading**: headers fetched first (instant render), then
+  BODYSTRUCTURE + preview in background (indicators appear on re-render).
+  Stale extra/prefetch tasks cancelled on page change.
+- **`has_attachments`** now always populated — was missing when preview disabled.
+
+### Performance fix
+- **Busy loop eliminated**: `drain_notify()` was missing in the wake-up branch
+  of the main loop. Notify pipe stayed readable → `select()` returned
+  instantly → 100% CPU spin with continuous `_render_current()`. Now pipe is
+  always drained before processing results.
 
 ### Settings reorganization
 - **Downloads folder** moved from main settings screen to Settings → Data

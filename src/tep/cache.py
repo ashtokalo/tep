@@ -251,6 +251,26 @@ class Cache:
             )
         self._conn.commit()
 
+    def update_extra_info(self, account_id: int, folder: str,
+                          extra: dict[str, dict]):
+        """Update has_attachments, flagged, preview for existing cache rows."""
+        if not self._conn or not extra:
+            return
+        for uid_str, info in extra.items():
+            sets = ["has_attachments = ?"]
+            vals = [int(info.get("has_attachments", False))]
+            if info.get("preview"):
+                sets.append("preview = ?")
+                vals.append(info["preview"])
+            if info.get("high_priority"):
+                sets.append("flagged = 1")
+            vals.extend([account_id, folder, uid_str])
+            self._conn.execute(
+                f"UPDATE messages SET {', '.join(sets)} "
+                "WHERE account_id = ? AND folder = ? AND uid = ?",
+                vals)
+        self._conn.commit()
+
     def get_messages_by_uids(self, account_id: int, folder: str,
                              uids: list[str],
                              salt: str = "") -> dict[str, dict]:

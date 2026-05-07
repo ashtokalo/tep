@@ -86,14 +86,15 @@ class NewMessagesScreen(Screen):
         if not uids:
             return []
         msgs = client.fetch_headers("INBOX", uids)
-        if self.config.message_list_preview:
-            extra = client.fetch_extra_info("INBOX", uids, with_preview=True)
-            for m in msgs:
-                info = extra.get(m.uid, {})
-                m.has_attachments = info.get("has_attachments", False)
-                m.preview = info.get("preview", "")
-                if info.get("high_priority"):
-                    m.flagged = True
+        extra = client.fetch_extra_info(
+            "INBOX", uids,
+            with_preview=self.config.message_list_preview)
+        for m in msgs:
+            info = extra.get(m.uid, {})
+            m.has_attachments = info.get("has_attachments", False)
+            m.preview = info.get("preview", "")
+            if info.get("high_priority"):
+                m.flagged = True
         return [(m, aid, "INBOX", aname) for m in msgs]
 
     def on_bg_result(self, key, result, error) -> bool:

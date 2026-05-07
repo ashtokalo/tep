@@ -87,6 +87,10 @@ def main():
     if remaining[0] in CLI_COMMANDS:
         return _cli(remaining, fmt)
 
+    if remaining[0] == "preview":
+        from tep.cli.preview import run as preview_run
+        return preview_run(remaining[1:])
+
     if remaining[0] == "oauth":
         from tep.oauth2 import main as oauth_main
         return oauth_main(remaining[1:])
