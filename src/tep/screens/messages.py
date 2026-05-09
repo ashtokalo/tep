@@ -170,6 +170,10 @@ class MessagesScreen(Screen):
                 cached_by_uid = self.cache.get_messages_by_uids(
                     self.account_id, self.folder_raw, page_uids, salt=salt)
 
+        # Ensure UIDs are bytes for IMAP operations
+        page_uids_b = [u.encode() if isinstance(u, str) else u
+                        for u in page_uids_b]
+
         # Assemble what we have from cache
         result: list[MessageInfo] = []
         missing_uids_b = []
@@ -196,55 +200,29 @@ class MessagesScreen(Screen):
             if addrs:
                 self.cache.add_contacts(addrs)
 
-        # Cancel stale extra/prefetch tasks from previous pages
-        from tep.bg_fetch import instance as bg
-        if bg:
-            bg.cancel_prefix(("extra", self.account_id))
-
-        # Start background fetch for missing headers
+        # Start background fetch for missing headers + extra info
         if missing_uids_b:
             client = self._get_client()
-            if client and bg:
-                key = ("page", self.account_id, self.folder_raw, self.page)
-                if bg.is_pending(key):
-                    return  # already fetching this page
-                self._bg_loading = True
-                if uid_folders:
-                    bg.submit_imap(key, self.account_id,
-                                   self._fetch_page_multi_bg,
-                                   client, missing_uids_b, uid_folders,
-                                   urgent=True)
-                else:
-                    bg.submit_imap(key, self.account_id,
-                                   self._fetch_page_bg, client,
-                                   missing_uids_b,
-                                   urgent=True)
-        else:
-            # Page fully cached — start extra info in background
-            self._start_extra_info_fetch(page_uids_b)
-
-    def _start_extra_info_fetch(self, uids_b):
-        """Start background fetch for extra info (attachments, priority, preview)."""
-        client = self._get_client()
-        if not client:
-            return
-        from tep.bg_fetch import instance as bg
-        if not bg:
-            return
-        key = ("extra", self.account_id, self.folder_raw, self.page)
-        if bg.is_pending(key):
-            return
-        bg.submit_imap(key, self.account_id,
-                       self._fetch_extra_bg, client, uids_b)
-
-    def _fetch_extra_bg(self, client, uids_b):
-        """Background: fetch BODYSTRUCTURE, priority, preview."""
-        return client.fetch_extra_info(
-            self.folder_raw, uids_b,
-            with_preview=self.config.message_list_preview)
+            if client:
+                from tep.bg_fetch import instance as bg
+                if bg:
+                    key = ("page", self.account_id, self.folder_raw, self.page)
+                    if bg.is_pending(key):
+                        return  # already fetching this page
+                    self._bg_loading = True
+                    if uid_folders:
+                        bg.submit_imap(key, self.account_id,
+                                       self._fetch_page_multi_bg,
+                                       client, missing_uids_b, uid_folders,
+                                       urgent=True)
+                    else:
+                        bg.submit_imap(key, self.account_id,
+                                       self._fetch_page_bg, client,
+                                       missing_uids_b,
+                                       urgent=True)
 
     def _fetch_page_multi_bg(self, client, missing_uids_b, uid_folders):
-        """Fetch headers from multiple folders (fast — no extra info)."""
+        """Fetch headers + extra info from multiple folders."""
         by_folder: dict[str, list] = {}
         for uid_b in missing_uids_b:
             folder = uid_folders.get(uid_b, self.folder_raw)
@@ -252,13 +230,31 @@ class MessagesScreen(Screen):
         all_fetched = []
         for folder, fuids in by_folder.items():
             fetched = client.fetch_headers(folder, fuids)
+            extra = client.fetch_extra_info(
+                folder, fuids,
+                with_preview=self.config.message_list_preview)
+            for msg in fetched:
+                info = extra.get(msg.uid, {})
+                msg.has_attachments = info.get("has_attachments", False)
+                msg.preview = info.get("preview", "")
+                if info.get("high_priority"):
+                    msg.flagged = True
             all_fetched.extend(fetched)
         return all_fetched
 
     def _fetch_page_bg(self, client, missing_uids_b):
-        """Fetch missing headers (fast — renders immediately).
-        Extra info (attachments, preview) fetched in a separate task."""
-        return client.fetch_headers(self.folder_raw, missing_uids_b)
+        """Fetch headers + extra info (attachments, priority, preview)."""
+        fetched = client.fetch_headers(self.folder_raw, missing_uids_b)
+        extra = client.fetch_extra_info(
+            self.folder_raw, missing_uids_b,
+            with_preview=self.config.message_list_preview)
+        for msg in fetched:
+            info = extra.get(msg.uid, {})
+            msg.has_attachments = info.get("has_attachments", False)
+            msg.preview = info.get("preview", "")
+            if info.get("high_priority"):
+                msg.flagged = True
+        return fetched
 
     def on_bg_result(self, key, result, error) -> bool:
         """Handle completed background tasks."""
@@ -316,20 +312,6 @@ class MessagesScreen(Screen):
                 addrs = extract_addresses(*(m.sender for m in fetched))
                 if addrs:
                     self.cache.add_contacts(addrs)
-            # Start extra info fetch (attachments, priority, preview)
-            if fetched:
-                self._start_extra_info_fetch(
-                    [m.uid.encode() if isinstance(m.uid, str) else m.uid
-                     for m in fetched])
-            self._cached_page = -1
-            return True
-
-        if key[0] == "extra" and key[1] == self.account_id:
-            # Extra info arrived — update existing cache rows
-            extra = result  # dict {uid_str: {has_attachments, high_priority, preview}}
-            if self.cache and extra:
-                self.cache.update_extra_info(
-                    self.account_id, self.folder_raw, extra)
             self._cached_page = -1
             return True
 
@@ -344,7 +326,6 @@ class MessagesScreen(Screen):
     def invalidate_full(self):
         """Full reset — reload UIDs and headers (e.g. structural change)."""
         if self._static_uids:
-            # Pre-set UIDs — only invalidate page cache, keep UIDs
             self._cached_page = -1
             self._page_loaded_at = 0
             return

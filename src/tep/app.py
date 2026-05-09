@@ -406,10 +406,10 @@ class App:
             client.disconnect()
         self.connections.clear()
         self.cache.close()
-        # Clear screen, restore cursor before force exit
+        # Clear screen, restore cursor and terminal title before force exit
         import os as _os
         from tep.input import show_cursor
-        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.write("\033]0;\007\033[2J\033[H")  # reset title + clear screen
         show_cursor()
         sys.stdout.flush()
         # Force exit — bg threads may be stuck in IMAP socket I/O
@@ -581,6 +581,34 @@ class App:
             getattr(screen, "total_pages", 0),
             screen.get_loading_progress(),
         )
+        self._update_terminal_title(screen)
+
+    def _update_terminal_title(self, screen):
+        """Update terminal window title based on current state."""
+        from tep.display import set_terminal_title
+
+        # Count total unseen across all accounts
+        total_unseen = 0
+        for acc in self.config.accounts:
+            aid = acc.get("id", 0)
+            if self.cache:
+                cached_folders = self.cache.get_folders(aid)
+                if cached_folders:
+                    for folder in cached_folders:
+                        if folder.get("raw_name", "").upper() == "INBOX":
+                            total_unseen += folder.get("unseen", 0)
+                            break
+
+        crumbs = screen.get_breadcrumb()
+        # Build title: path (shallow — max 2 levels)
+        path = "/" + "/".join(crumbs[:2]) if crumbs else ""
+
+        if total_unseen > 0:
+            set_terminal_title(f"tep ({total_unseen}) {path}")
+        elif path:
+            set_terminal_title(f"tep {path}")
+        else:
+            set_terminal_title("tep")
 
     def _refresh_spinner(self):
         """Update just the breadcrumb/spinner line without full screen re-render."""
@@ -740,22 +768,30 @@ class App:
                 return True
             return False
 
-        # Next message / scroll right
+        # Scroll right (arrow key)
         if cmd == "next":
             if hasattr(screen, "scroll_right"):
                 screen.scroll_right()
                 return True
+            return False
+
+        # Scroll left (arrow key)
+        if cmd == "prev":
+            if hasattr(screen, "scroll_left"):
+                screen.scroll_left()
+                return True
+            return False
+
+        # Next message (n key)
+        if cmd == "next_msg":
             if isinstance(screen, ReaderScreen):
                 result = screen.go_next()
                 self._handle_result(result)
                 return True
             return False
 
-        # Prev message / scroll left
-        if cmd == "prev":
-            if hasattr(screen, "scroll_left"):
-                screen.scroll_left()
-                return True
+        # Prev message (p key)
+        if cmd == "prev_msg":
             if isinstance(screen, ReaderScreen):
                 result = screen.go_prev()
                 self._handle_result(result)

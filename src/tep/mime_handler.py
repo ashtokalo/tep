@@ -279,6 +279,12 @@ def parse_message(msg: Message) -> ParsedMessage:
     if parsed.html_body and not parsed.text_body:
         parsed.text_body = convert_html_to_text(parsed.html_body)
 
+    # If text/plain looks like HTML (sender put HTML in plain part), convert it
+    if parsed.text_body:
+        sample = parsed.text_body[:2000]
+        if "<div" in sample or "<table" in sample or "<br" in sample:
+            parsed.text_body = convert_html_to_text(parsed.text_body)
+
     if parsed.text_body:
         from tep.utils import collapse_blank_lines
         parsed.text_body = collapse_blank_lines(parsed.text_body)

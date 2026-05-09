@@ -16,6 +16,7 @@ import select
 import sys
 
 _utf8: bool | None = None  # None = not yet detected
+_emoji_extra: int = 0  # extra columns emoji takes beyond 2 (0 or 1)
 
 
 def supports_utf8() -> bool:
@@ -23,12 +24,19 @@ def supports_utf8() -> bool:
     return _utf8 if _utf8 is not None else _check_env()
 
 
+def emoji_extra_width() -> int:
+    """Extra columns an emoji occupies beyond expected 2. Usually 0 or 1."""
+    return _emoji_extra
+
+
 def detect():
     """Detect terminal capabilities. Call once after entering raw mode."""
-    global _utf8
+    global _utf8, _emoji_extra
     _utf8 = _probe_utf8()
     if _utf8 is None:
         _utf8 = _check_env()
+    if _utf8:
+        _emoji_extra = _probe_emoji_width()
 
 
 def _probe_utf8() -> bool | None:
@@ -73,6 +81,37 @@ def _probe_utf8() -> bool | None:
         return None       # unexpected
     except Exception:
         return None
+
+
+def _probe_emoji_width() -> int:
+    """Probe how many columns an emoji takes. Returns extra beyond 2 (0 or 1)."""
+    fd = sys.stdin.fileno()
+    try:
+        sys.stdout.write("\033[6n")
+        sys.stdout.flush()
+        col_before = _read_cpr(fd)
+        if col_before is None:
+            return 0
+
+        # Write emoji with VS16: 🛠️ (U+1F6E0 + U+FE0F)
+        sys.stdout.write("\U0001F6E0\uFE0F")
+        sys.stdout.flush()
+
+        sys.stdout.write("\033[6n")
+        sys.stdout.flush()
+        col_after = _read_cpr(fd)
+
+        # Erase: move back and clear
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+        if col_after is None:
+            return 0
+
+        actual = col_after - col_before  # typically 2 or 3
+        return max(0, actual - 2)
+    except Exception:
+        return 0
 
 
 def _read_cpr(fd: int, timeout: float = 0.5) -> int | None:

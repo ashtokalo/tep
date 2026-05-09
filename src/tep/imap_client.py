@@ -288,7 +288,9 @@ def _calc_part_number(bs: str, pos: int) -> str:
 
 class ImapClient:
     def __init__(self):
+        import threading
         self._conn: imaplib.IMAP4_SSL | None = None
+        self._lock = threading.RLock()
         self._server: str = ""
         self._port: int = 993
         self._login: str = ""
@@ -544,46 +546,57 @@ class ImapClient:
             return _("Rename error: {e}").format(e=e)
 
     def select_folder(self, folder_name: str) -> int:
-        """Select a folder. Returns message count."""
+        """Select a folder. Returns message count. Auto-reconnects on failure."""
         import time as _time
         self._check_connection()
         if not self._conn:
             return 0
-        try:
-            quoted = f'"{folder_name}"' if " " in folder_name else folder_name
-            status, data = self._conn.select(quoted)
-            if status == "OK" and data and data[0]:
-                self._last_activity = _time.time()
-                return int(data[0])
-            return 0
-        except Exception as e:
-            logger.error("Failed to select folder %s: %s", folder_name, e)
-            return 0
+        for attempt in range(2):
+            try:
+                quoted = f'"{folder_name}"' if " " in folder_name else folder_name
+                status, data = self._conn.select(quoted)
+                if status == "OK" and data and data[0]:
+                    self._last_activity = _time.time()
+                    return int(data[0])
+                return 0
+            except Exception as e:
+                if attempt == 0:
+                    logger.warning("select_folder %s failed (%s), reconnecting",
+                                   folder_name, e)
+                    self._conn = None
+                    self.reconnect()
+                    if not self._conn:
+                        return 0
+                else:
+                    logger.error("Failed to select folder %s: %s", folder_name, e)
+                    return 0
+        return 0
 
     def get_message_uids(self, folder_name: str) -> list[bytes]:
         """Get all message UIDs in folder, newest first (by date)."""
-        count = self.select_folder(folder_name)
-        if count == 0:
-            return []
-        try:
-            # Try SORT extension (server-side sort by date, reverse)
-            try:
-                status, data = self._conn.uid("sort", "(REVERSE DATE)", "UTF-8", "ALL")
-                if status == "OK" and data and data[0]:
-                    return data[0].split()
-            except Exception:
-                pass  # SORT not supported, fall back to SEARCH
-
-            # Fallback: UID order (usually chronological, but not guaranteed)
-            status, data = self._conn.uid("search", None, "ALL")
-            if status != "OK" or not data or not data[0]:
+        with self._lock:
+            count = self.select_folder(folder_name)
+            if count == 0:
                 return []
-            uids = data[0].split()
-            uids.reverse()
-            return uids
-        except Exception as e:
-            logger.error("Failed to get UIDs: %s", e)
-            return []
+            try:
+                # Try SORT extension (server-side sort by date, reverse)
+                try:
+                    status, data = self._conn.uid("sort", "(REVERSE DATE)", "UTF-8", "ALL")
+                    if status == "OK" and data and data[0]:
+                        return data[0].split()
+                except Exception:
+                    pass  # SORT not supported, fall back to SEARCH
+
+                # Fallback: UID order (usually chronological, but not guaranteed)
+                status, data = self._conn.uid("search", None, "ALL")
+                if status != "OK" or not data or not data[0]:
+                    return []
+                uids = data[0].split()
+                uids.reverse()
+                return uids
+            except Exception as e:
+                logger.error("Failed to get UIDs: %s", e)
+                return []
 
     @property
     def has_thread_references(self) -> bool:
@@ -785,6 +798,10 @@ class ImapClient:
         """Fetch message headers for given UIDs. Preserves UID order."""
         if not uids:
             return []
+        with self._lock:
+            return self._fetch_headers_locked(folder_name, uids)
+
+    def _fetch_headers_locked(self, folder_name, uids):
         import time as _t
         t0 = _t.time()
         self.select_folder(folder_name)
@@ -864,6 +881,10 @@ class ImapClient:
         Uses single batch FETCH for BODYSTRUCTURE + priority headers."""
         if not uids:
             return {}
+        with self._lock:
+            return self._fetch_extra_info_locked(folder_name, uids, with_preview)
+
+    def _fetch_extra_info_locked(self, folder_name, uids, with_preview):
         self.select_folder(folder_name)
         result = {}
         bs_by_uid = {}  # uid_str → bodystructure raw string
@@ -1039,28 +1060,29 @@ class ImapClient:
         return 0
 
     def fetch_message(self, folder_name: str, uid: str) -> Message | None:
-        """Fetch complete message by UID."""
+        """Fetch complete message by UID. Thread-safe."""
         import time as _t
-        t0 = _t.time()
-        self.select_folder(folder_name)
-        t1 = _t.time()
-        try:
-            status, data = self._conn.uid("fetch", uid, "(RFC822)")
-            t2 = _t.time()
-            if t2 - t0 > 2:
-                from tep.bg_fetch import _queue_log
-                sz = len(data[0][1]) if data and isinstance(data[0], tuple) else 0
-                _queue_log(f"[timing] fetch_message uid={uid} select={t1-t0:.1f}s fetch={t2-t1:.1f}s size={sz}")
-            if status != "OK" or not data or not data[0]:
+        with self._lock:
+            t0 = _t.time()
+            self.select_folder(folder_name)
+            t1 = _t.time()
+            try:
+                status, data = self._conn.uid("fetch", uid, "(RFC822)")
+                t2 = _t.time()
+                if t2 - t0 > 2:
+                    from tep.bg_fetch import _queue_log
+                    sz = len(data[0][1]) if data and isinstance(data[0], tuple) else 0
+                    _queue_log(f"[timing] fetch_message uid={uid} select={t1-t0:.1f}s fetch={t2-t1:.1f}s size={sz}")
+                if status != "OK" or not data or not data[0]:
+                    return None
+                if isinstance(data[0], tuple):
+                    raw = data[0][1]
+                    from tep.mime_handler import parse_raw_eml
+                    return parse_raw_eml(raw)
                 return None
-            if isinstance(data[0], tuple):
-                raw = data[0][1]
-                from tep.mime_handler import parse_raw_eml
-                return parse_raw_eml(raw)
-            return None
-        except Exception as e:
-            logger.error("Failed to fetch message %s: %s", uid, e)
-            return None
+            except Exception as e:
+                logger.error("Failed to fetch message %s: %s", uid, e)
+                return None
 
     def mark_seen(self, uid: str):
         """Mark message as seen."""

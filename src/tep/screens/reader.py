@@ -66,6 +66,7 @@ class ReaderScreen(Screen):
         self._linked_progress = 0  # 0-100%
         self._lines: list[str] = []
         self._scroll_offset = 0
+        self._scroll_x = 0
         self._account_name = ""
 
         acc = config.get_account(account_id)
@@ -353,59 +354,61 @@ class ReaderScreen(Screen):
             self._lines = [_("(failed to load message)")]
             return
 
-        from tep.utils import sanitize
+        from tep.utils import sanitize, format_email_addr
+        from tep.theme import theme as T
+        E = T.reset
         lines = []
-        lines.append(f"{bold(_('From:'))} {sanitize(p.from_addr)}")
-        lines.append(f"{bold(_('To:'))} {sanitize(p.to_addr)}")
+        lines.append(f"{T.bold}{_('From:')}{E} {format_email_addr(sanitize(p.from_addr))}")
+        lines.append(f"{T.bold}{_('To:')}{E} {format_email_addr(sanitize(p.to_addr))}")
         if p.cc_addr:
-            lines.append(f"{bold(_('Cc:'))} {sanitize(p.cc_addr)}")
-        lines.append(f"{bold(_('Date:'))} {format_date_full(p.date)}")
-        lines.append(f"{bold(_('Subject:'))} {sanitize(p.subject)}")
+            lines.append(f"{T.bold}{_('Cc:')}{E} {format_email_addr(sanitize(p.cc_addr))}")
+        lines.append(f"{T.bold}{_('Date:')}{E} {format_date_full(p.date)}")
+        lines.append(f"{T.bold}{_('Subject:')}{E} {sanitize(p.subject)}")
 
         # Encryption status
         if p.pgp_encrypted:
-            lines.append(f"{bold(_('Encryption:'))} {green(_('encrypted'))}")
+            lines.append(f"{T.bold}{_('Encryption:')}{E} {T.success}{_('encrypted')}{E}")
 
         # Signature status
         sig = p.signature_status or _("none")
         if sig == _("verified"):
-            sig_display = green(sig)
+            sig_display = f"{T.success}{sig}{E}"
             if p.signature_info:
                 sig_display += f" ({p.signature_info})"
         elif sig == _("invalid"):
-            sig_display = red(sig)
+            sig_display = f"{T.error}{sig}{E}"
         elif sig in (_("not verified — key not found"), _("present, not verified")):
-            sig_display = yellow(sig)
+            sig_display = f"{T.warning}{sig}{E}"
         else:
-            sig_display = dim(sig)
-        lines.append(f"{bold(_('Signature:'))} {sig_display}")
+            sig_display = f"{T.muted}{sig}{E}"
+        lines.append(f"{T.bold}{_('Signature:')}{E} {sig_display}")
 
-        # Linked messages (thread) — hide when inside linked list
+        # Linked messages (thread)
         if not self._skip_linked:
             if self._linked_searching and not self._linked_by_folder:
                 pct = self._linked_progress
-                lines.append(f"{bold(_('Linked:'))} {dim(_('checking {pct}%').format(pct=pct))}")
+                lines.append(f"{T.bold}{_('Linked:')}{E} {T.muted}{_('checking {pct}%').format(pct=pct)}{E}")
             elif self._linked_by_folder:
                 total = sum(len(v) for v in self._linked_by_folder.values())
                 if self._linked_searching:
                     pct = self._linked_progress
-                    lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')} {dim(f'({pct}%)')}")
+                    lines.append(f"{T.bold}{_('Linked:')}{E} {T.accent}{total}{E} {_('messages (l to view)')} {T.muted}({pct}%){E}")
                 else:
-                    lines.append(f"{bold(_('Linked:'))} {cyan(str(total))} {_('messages (l to view)')}")
+                    lines.append(f"{T.bold}{_('Linked:')}{E} {T.accent}{total}{E} {_('messages (l to view)')}")
             elif self._linked_loaded:
-                lines.append(f"{bold(_('Linked:'))} {dim(_('none'))}")
-
-        lines.append("")
+                lines.append(f"{T.bold}{_('Linked:')}{E} {T.muted}{_('none')}{E}")
 
         # Body
+        self._body_start = len(lines)
         body = p.text_body or _("(empty message)")
         for line in body.splitlines():
             lines.append(line)
+        self._body_end = len(lines)
 
         # Attachments
         if p.attachments:
             lines.append("")
-            lines.append(dim(_("--- Attachments ---")))
+            lines.append(f"{T.muted}{_('--- Attachments ---')}{E}")
             for i, att in enumerate(p.attachments):
                 idx = i % 10
                 lines.append(f"[{idx}] {att.filename} ({format_size(att.size)})")
@@ -488,53 +491,126 @@ class ReaderScreen(Screen):
         if not self._parsed:
             self._load_message()
         elif self._linked_searching:
-            # Rebuild lines to update progress indicator
             self._build_lines()
 
-        term_height = get_terminal_height() - 3  # room for hint + breadcrumb + prompt
+        from tep.display import (_border_top, _border_bottom, _pad_row,
+                                 _BG_EVEN, _truncate_ansi)
+        from tep.terminal import supports_utf8
+
+        term_height = get_terminal_height() - 3
         term_width = get_terminal_width()
+        utf8 = supports_utf8()
+        body_start = getattr(self, "_body_start", 0)
+        body_end = getattr(self, "_body_end", len(self._lines))
+        body_lines = self._lines[body_start:body_end]
+        footer_lines = self._lines[body_end:]
 
-        # Output lines from scroll_offset, counting actual screen rows used
-        screen_rows = 0
-        lines_shown = 0
-        for i in range(self._scroll_offset, len(self._lines)):
-            line = self._lines[i]
-            rows_needed = self._screen_lines(line, term_width)
-            if screen_rows + rows_needed > term_height:
-                break
-            writeln(line)
-            screen_rows += rows_needed
-            lines_shown += 1
+        # Fixed layout: header + border + body + border + status + footer + hint
+        header_rows = sum(self._screen_lines(self._lines[i], term_width)
+                          for i in range(body_start))
+        footer_rows = sum(self._screen_lines(l, term_width) for l in footer_lines)
+        # Always reserve 1 row for scroll status line
+        # body_area = inside borders (including top+bottom padding)
+        body_area = max(3, term_height - header_rows - 2 - 1 - footer_rows)
 
-        # Scroll indicator
-        remaining = len(self._lines) - self._scroll_offset - lines_shown
+        # Render header
+        for i in range(body_start):
+            writeln(self._lines[i])
+
+        # Top border
+        writeln(_border_top(term_width, utf8))
+
+        # Clamp scroll: last line visible at bottom of content area
+        content_limit = body_area - 2  # minus top/bottom padding
+        max_scroll = max(0, len(body_lines) - content_limit)
+        if self._scroll_offset > max_scroll:
+            self._scroll_offset = max_scroll
+
+        # Render exactly body_area rows: 1 top pad + content + fill + 1 bottom pad
+        scroll_x = self._scroll_x
+        output_rows = 0
+
+        # Top padding
+        writeln(_pad_row("", term_width, _BG_EVEN))
+        output_rows += 1
+
+        # Content — render lines until body_area - 2 rows used (reserve bottom pad)
+        content_limit = body_area - 2
+        line_idx = self._scroll_offset
+        visible_lines = 0
+        while output_rows < body_area - 1 and line_idx < len(body_lines):
+            line = body_lines[line_idx]
+            if scroll_x > 0:
+                line = line[scroll_x:] if scroll_x < len(line) else ""
+            # Truncate to terminal width to avoid multi-row wrapping
+            line = _truncate_ansi(line, term_width - 2)
+            writeln(_pad_row(line, term_width, _BG_EVEN))
+            output_rows += 1
+            line_idx += 1
+            visible_lines += 1
+
+        # Fill remaining space (including bottom padding)
+        while output_rows < body_area:
+            writeln(_pad_row("", term_width, _BG_EVEN))
+            output_rows += 1
+
+        # Bottom border
+        writeln(_border_bottom(term_width, utf8))
+
+        # Scroll status (always 1 row)
+        remaining = len(body_lines) - self._scroll_offset - visible_lines
         if remaining > 0:
-            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(count=remaining)))
+            writeln(dim(_("-- {count} more lines (j/Down/Space) --").format(
+                count=remaining)))
+        else:
+            writeln("")
+
+        # Footer (attachments)
+        for line in footer_lines:
+            writeln(line)
 
         render_hint(self.get_hint())
 
-    def _visible_line_count(self) -> int:
-        """How many logical lines fit on screen from current offset."""
-        term_height = get_terminal_height() - 3
-        term_width = get_terminal_width()
-        screen_rows = 0
-        count = 0
-        for i in range(self._scroll_offset, len(self._lines)):
-            rows = self._screen_lines(self._lines[i], term_width)
-            if screen_rows + rows > term_height:
-                break
-            screen_rows += rows
-            count += 1
-        return max(count, 1)
-
     def scroll_down(self):
-        count = self._visible_line_count()
-        if self._scroll_offset + count < len(self._lines):
-            self._scroll_offset += count
+        """Scroll body down by one line. Clamping in render()."""
+        self._scroll_offset += 1
 
     def scroll_up(self):
-        count = self._visible_line_count()
-        self._scroll_offset = max(0, self._scroll_offset - count)
+        """Scroll body up by one line."""
+        if self._scroll_offset > 0:
+            self._scroll_offset -= 1
+
+    def _max_scroll_x(self) -> int:
+        """Max horizontal scroll: longest body line minus visible width."""
+        body_start = getattr(self, "_body_start", 0)
+        body_end = getattr(self, "_body_end", len(self._lines))
+        body_lines = self._lines[body_start:body_end]
+        if not body_lines:
+            return 0
+        max_len = max(len(line) for line in body_lines)
+        visible = get_terminal_width() - 4  # margins in _pad_row
+        return max(0, max_len - visible)
+
+    def scroll_right(self):
+        """Scroll body right by one column."""
+        max_x = self._max_scroll_x()
+        if self._scroll_x < max_x:
+            self._scroll_x += 1
+
+    def scroll_left(self):
+        """Scroll body left by one column."""
+        if self._scroll_x > 0:
+            self._scroll_x -= 1
+
+    def page_right(self):
+        """Scroll body right by half screen."""
+        max_x = self._max_scroll_x()
+        self._scroll_x = min(self._scroll_x + get_terminal_width() // 2, max_x)
+
+    def page_left(self):
+        """Scroll body left by half screen."""
+        half = get_terminal_width() // 2
+        self._scroll_x = max(0, self._scroll_x - half)
 
     def handle_key(self, key: str) -> ScreenResult:
         # Digit: select attachment

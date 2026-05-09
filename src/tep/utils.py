@@ -257,6 +257,39 @@ def white(text: str) -> str:
     return _wrap("97", text)
 
 
+def underline(text: str) -> str:
+    return _wrap("4", text)
+
+
+def format_email_addr(text: str) -> str:
+    """Format email address string: underline the email part, keep name as-is.
+    Handles 'Name <email>', bare 'email', and comma-separated lists."""
+    import re
+    if not text:
+        return text
+
+    def _fmt_single(addr: str) -> str:
+        addr = addr.strip()
+        if not addr:
+            return addr
+        # Name <email> format
+        m = re.match(r'^(.*?)\s*<([^>]+)>(.*)$', addr)
+        if m:
+            name, email, rest = m.group(1), m.group(2), m.group(3)
+            name = name.strip().strip('"')
+            if name:
+                return f"{name} <{underline(email)}>{rest}"
+            return f"<{underline(email)}>{rest}"
+        # Bare email
+        if "@" in addr:
+            return underline(addr)
+        return addr
+
+    # Handle comma-separated lists
+    parts = text.split(",")
+    return ", ".join(_fmt_single(p) for p in parts)
+
+
 def render_markdown(text: str) -> str:
     """Render basic Markdown to ANSI terminal output.
     Supports: # headings, **bold**, *italic*, `code`, --- separator."""

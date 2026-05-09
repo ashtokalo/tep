@@ -1,8 +1,12 @@
 Message reader keys:
   j/Down/Space  Scroll down
   k/Up        Scroll up
-  Right/n     Next message
-  Left/p      Previous message
+  Right       Scroll right
+  Left        Scroll left
+  Ctrl+Right  Half-screen right
+  Ctrl+Left   Half-screen left
+  n           Next message
+  p           Previous message
   d           Delete
   r           Reply
   a           Reply all

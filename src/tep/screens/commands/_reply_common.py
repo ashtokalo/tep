@@ -13,7 +13,8 @@ def run_reply(ctx, cmd: str, args: str) -> ScreenResult:
     quick_text = remaining.strip()
 
     if not refs:
-        return None  # no message specified
+        writeln(red(_("Specify message: account/#UID or account/folder/index")))
+        return ScreenResult.none()
 
     ref = refs[0]  # reply/forward works on one message
     client = ctx.get_client(ref.account_id)

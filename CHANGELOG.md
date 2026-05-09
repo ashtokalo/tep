@@ -2,6 +2,106 @@
 
 All notable changes to tep are documented in this file.
 
+## [0.3.2] - 2026-05-09
+
+### Theme system
+- **`theme.py`** — centralized color definitions with logical names
+  (`error`, `success`, `warning`, `accent`, `muted`, `text`, etc.).
+  All list rendering, reader headers, breadcrumb, borders use theme
+  instead of direct `red()`/`green()`/`bold()` calls. Palette uses
+  fixed 256-color codes (16–255) that don't depend on terminal theme.
+- **Underlined emails** — `format_email_addr()` underlines the address
+  part while keeping the display name unstyled. Applied in message list
+  sender and reader From/To/Cc headers.
+
+### Visual improvements
+- **Zebra-striped lists** — alternating row backgrounds (255/253) for
+  all list and message list rendering. 1-char left/right padding.
+- **Border lines** — `▁` (top) and `▔` (bottom) block characters on
+  list edges, ASCII fallback `_` / (none).
+- **Message body area** — reader body displayed on white background
+  (248;5;255) between `▁`/`▔` borders. Fixed header (From/To/Subject)
+  stays above, attachments below. Body scrolls independently.
+- **Italic preview** — message preview text rendered in italic.
+- **Removed bold from subjects** — less contrast, color-only
+  differentiation (cyan=unread, yellow=important, red=error).
+- **Preview truncation** — flush with content width, no extra margin.
+- **Application header** — envelope icon removed from side borders,
+  color scheme: blue frame, red flap on white background.
+
+### Horizontal scroll in reader
+- **←/→ arrows** scroll body horizontally (1 column per press).
+- **Ctrl+←/→** scroll half-screen horizontally.
+- **n/p keys** navigate between messages (previously ←/→).
+- **Scroll limits** — horizontal scroll stops when no more content;
+  vertical scroll stops when last line reaches bottom.
+- Help files updated with new key bindings.
+
+### Office document & file preview
+- **Office documents** (doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp):
+  pandoc for docx/odt, LibreOffice headless for all others. Isolated
+  user profile (`-env:UserInstallation`) avoids conflicts.
+- **Spreadsheet CSV formatting** — `_format_csv_table()` with `│`
+  separators, empty column/row removal, full-width columns.
+- **ICS (iCalendar)** preview — parses VEVENT fields.
+- **EML/MBOX** preview — headers + body via `parse_message()`.
+- **CLI `tep preview <file>`** — preview any supported file type.
+- **JSON** pretty-printed with indent=2.
+- **XML** — `application/xml` now recognized alongside `text/xml`.
+
+### Text viewer improvements
+- **Horizontal scroll** — ←/→ (column), Ctrl+←/→ (half-screen).
+  Lines wider than terminal show `>` indicator.
+- **Line-by-line vertical scroll** — j/k/↑/↓ scroll one line,
+  PgDn/PgUp/Ctrl+J/K scroll one page.
+
+### Emoji & character width
+- **`_char_width()`** — correct terminal width for emoji (U+1F000+),
+  combining marks, variation selectors, ZWJ.
+- **`_visible_len()`** — accounts for FE0F (VS16) context: 0 after
+  wide char, 1 after narrow char.
+- **Runtime emoji probe** — `_probe_emoji_width()` in `terminal.py`
+  measures actual emoji width via DSR at startup.
+- **`_truncate_ansi()`** — ANSI-aware truncation respecting char width.
+  Safety truncation in `_pad_row()` prevents overflow.
+
+### HTML-in-plaintext detection
+- If `text/plain` part contains `<div`, `<table`, or `<br` tags,
+  automatically converted via `convert_html_to_text()`.
+
+### Attachment indicator fix
+- **`has_attachments` always populated** — `fetch_extra_info()` called
+  unconditionally (was conditional on preview setting).
+- **Batched IMAP FETCH** — single request for BODYSTRUCTURE + priority
+  headers. Preview fetches grouped by MIME part number.
+- **Cache UID normalization** — `str` UIDs from cache converted to
+  `bytes` before IMAP operations (fixed `"expected bytes"` error).
+
+### IMAP thread safety & reliability
+- **`threading.RLock`** in `ImapClient` — `fetch_message`,
+  `get_message_uids`, `fetch_headers`, `fetch_extra_info` are
+  thread-safe. Prevents concurrent access from main + bg threads.
+- **Auto-reconnect in `select_folder`** — retries once on timeout/
+  connection loss. Fixes intermittent reply/forward failures.
+
+### Performance
+- **Busy loop fix** — `drain_notify()` added in wake-up branch
+  of main loop. Prevents 100% CPU spin.
+- **Compose clean screen** — `render_status()` before
+  `compose_interactive()` for consistent UX with reply/forward.
+
+### Terminal title
+- Window title updated via OSC escape: `tep (N) /account/folder`
+  showing unseen count and current location. Reset on exit.
+
+### UX improvements
+- **`confirm()` → "Press any key"** — avoids entering command mode.
+- **Clean exit** — screen cleared, cursor restored, title reset.
+- **Breadcrumb capitalization** — all segments capitalized.
+- **Spinner** — Braille dots (UTF-8) / `\|/-` (ASCII), 1s animation.
+- **Prompt markers** — `?` in browse, `❯`/`>` in command mode.
+- **Ellipsis** — `…` (UTF-8) / `...` (ASCII) in truncation.
+
 ## [0.3.1] - 2026-05-07
 
 ### File path completion
