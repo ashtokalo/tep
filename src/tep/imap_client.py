@@ -6,11 +6,27 @@ import imaplib
 import logging
 import re
 import ssl
+from collections.abc import Iterable
 from email.message import Message
 
 from tep.i18n import _
 
 logger = logging.getLogger(__name__)
+
+
+def _uid_set(uids: Iterable[bytes | str]) -> bytes:
+    """Encode consecutive numeric UIDs as IMAP ranges without changing caller order."""
+    numbers = sorted({int(uid) for uid in uids})
+    parts = []
+    i = 0
+    while i < len(numbers):
+        start = numbers[i]
+        while i + 1 < len(numbers) and numbers[i + 1] == numbers[i] + 1:
+            i += 1
+        end = numbers[i]
+        parts.append(str(start) if start == end else f"{start}:{end}")
+        i += 1
+    return ",".join(parts).encode("ascii")
 
 
 def _decode_header(value: str | None) -> str:
@@ -736,10 +752,9 @@ class ImapClient:
         if constraint_uids is not None and not constraint_uids:
             return []
         is_ascii = all(ord(c) < 128 for c in query)
-        # Build UID-set string like '1,2,3' for the constraint
         uid_set = None
         if constraint_uids:
-            uid_set = b",".join(constraint_uids).decode("ascii")
+            uid_set = _uid_set(constraint_uids).decode("ascii")
         try:
             args: list = []
             if not is_ascii:
@@ -807,7 +822,7 @@ class ImapClient:
         self.select_folder(folder_name)
         t1 = _t.time()
         try:
-            uid_str = b",".join(uids)
+            uid_str = _uid_set(uids)
             fetch_parts = ("(UID FLAGS BODY.PEEK[HEADER.FIELDS "
                            "(FROM SUBJECT DATE X-PRIORITY IMPORTANCE PRIORITY)] "
                            "RFC822.SIZE)")
@@ -890,8 +905,7 @@ class ImapClient:
         bs_by_uid = {}  # uid_str → bodystructure raw string
 
         # Batch fetch BODYSTRUCTURE + priority headers in one command
-        uid_set = b",".join(u if isinstance(u, bytes) else u.encode()
-                            for u in uids)
+        uid_set = _uid_set(uids)
         fetch_arg = ("(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
                      "(X-PRIORITY IMPORTANCE PRIORITY)])")
         try:
@@ -967,9 +981,7 @@ class ImapClient:
                     pass
 
             for part_num, entries in by_part.items():
-                uid_set = b",".join(
-                    e[0] if isinstance(e[0], bytes) else e[0].encode()
-                    for e in entries)
+                uid_set = _uid_set(e[0] for e in entries)
                 try:
                     st, d = self._conn.uid(
                         "fetch", uid_set,
