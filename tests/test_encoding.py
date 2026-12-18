@@ -90,8 +90,14 @@ class TestDecodeHeader(unittest.TestCase):
     def test_mixed_encoded_and_plain(self):
         encoded = "=?utf-8?B?0J/RgNC40LLQtdGC?= World"
         result = decode_header(encoded)
-        self.assertIn("Привет", result)
-        self.assertIn("World", result)
+        self.assertEqual(result, "Привет World")
+
+    def test_reply_prefix_before_encoded_subject(self):
+        self.assertEqual(decode_header("Re: =?utf-8?B?5pel5pys?="), "Re: 日本")
+
+    def test_adjacent_encoded_words_with_different_charsets(self):
+        encoded = "=?iso-8859-1?Q?caf=E9?= =?utf-8?Q?=21?="
+        self.assertEqual(decode_header(encoded), "café!")
 
     def test_malformed_header(self):
         """Should not crash on malformed headers."""

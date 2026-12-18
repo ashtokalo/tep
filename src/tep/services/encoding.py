@@ -17,7 +17,7 @@ def decode_header(value: str | None) -> str:
             result.append(decode_bytes(data, charset))
         else:
             result.append(data)
-    return " ".join(result)
+    return "".join(result)
 
 
 def decode_bytes(data: bytes, charset: str | None = None) -> str:
